@@ -58,7 +58,8 @@ Each brief contains:
    > details with you in this tab. Brief yourself on the project. Then ask the
    > user your clarifying questions, each with a recommended answer. Before you
    > start designing / implementing, you MUST use the `workspace` skill to
-   > create your own workspace and work there.
+   > create your own workspace and work there. Once your work is done, mark the
+   > task as "complete".
 
 2. **The task.** Include its content, description, section, priority, Todoist
    ID, subtasks and comments.
