@@ -18,9 +18,10 @@ session" also varies, but we primarily use two:
 - Herdr
   - "terminal session" => `space`
 
-**Scope:** This skill only reads tasks and opens terminal sessions. It does not
-implement, complete, reschedule, or edit tasks. Each dispatched agent owns its
-own task from there.
+**Scope:** This skill reads tasks, opens terminal sessions, and marks
+successfully dispatched tasks as `in-progress` in the project tracker (when the
+tracker supports task status). It does not implement, complete, reschedule, or
+otherwise edit tasks. Each dispatched agent owns its own task from there.
 
 ## 1. Get the selection from the user
 
@@ -32,8 +33,9 @@ The user MUST say which tasks to work on. Examples:
 
 If the request names no selection, ask for one. Do not assume "all tasks".
 
-Also be mindful of _existing_ agent sessions that may already be working on some
-of these tasks. Proactively suggest skipping those tasks to dispatch.
+Also be mindful of tasks already marked `in-progress` or _existing_ agent
+sessions that may already be working on some of these tasks. Proactively suggest
+skipping those tasks to dispatch.
 
 ## 2. Read the tasks
 
@@ -92,6 +94,10 @@ When the agent exits, the tab drops into a login shell instead of closing.
 After a few seconds, capture each new terminal session. Confirm that the agent
 started and is working on its brief. If an agent failed to start, report it. Do
 not reopen it without telling the user.
+
+Mark every task whose agent started successfully as `in-progress` in the project
+tracker (for example, `status: in-progress` in Obsidian task frontmatter), if
+the tracker supports it. Leave any task whose agent failed to start unchanged.
 
 Report the result as a table of tab names, tasks and CLIs. Note any agent whose
 brief contains settled decisions, and any agent told to start with a design
