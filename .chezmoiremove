@@ -11,3 +11,4 @@
 .local/bin/sync-upstream
 .local/bin/check-superpowers-freshness
 .agents/packages/devops/skills/chezmoi
+.config/systemd/user/ydotoold.service

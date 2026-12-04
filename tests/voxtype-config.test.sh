@@ -19,11 +19,13 @@ import tomllib
 source, temp = map(pathlib.Path, sys.argv[1:])
 config_file = source / "dot_config/voxtype/config.toml.tmpl"
 dotoold_unit = source / "dot_config/systemd/user/dotoold.service"
-ydotoold_unit = source / "dot_config/systemd/user/ydotoold.service"
+ydotool_unit = source / "dot_config/systemd/user/ydotool.service"
+legacy_ydotoold_unit = source / "dot_config/systemd/user/ydotoold.service"
 voxtype_unit = source / "dot_config/systemd/user/voxtype.service"
 sync_tmpl = source / "run_onchange_after_voxtype-sync.sh.tmpl"
 packages_file = source / ".chezmoidata/packages.yaml"
 ignore_file = source / ".chezmoiignore"
+remove_file = source / ".chezmoiremove"
 
 empty_config = temp / "empty.toml"
 empty_config.write_text("")
@@ -154,26 +156,31 @@ def test_voxtype_sync_script_tracks_config_and_service_hashes():
 
     assert "setup --download --model" in rendered, rendered
     assert "systemctl --user daemon-reload" in rendered, rendered
-    assert "systemctl --user restart voxtype.service" in rendered, rendered
+    assert "systemctl --user restart ydotool.service voxtype.service" in rendered, rendered
 
 
-def test_voxtype_paste_mode_depends_on_user_ydotoold_socket():
-    assert ydotoold_unit.is_file(), f"Missing {ydotoold_unit}"
+def test_voxtype_paste_mode_overrides_distro_ydotool_service():
+    assert ydotool_unit.is_file(), f"Missing {ydotool_unit}"
+    assert not legacy_ydotoold_unit.exists(), f"Legacy conflicting unit must be removed: {legacy_ydotoold_unit}"
+    remove_entries = [line.strip() for line in remove_file.read_text().splitlines() if line.strip()]
+    assert ".config/systemd/user/ydotoold.service" in remove_entries, remove_entries
 
-    ydotoold_parser = configparser.ConfigParser(interpolation=None)
-    ydotoold_parser.read_string(ydotoold_unit.read_text())
-    assert ydotoold_parser.get("Service", "ExecStart") == "/usr/bin/ydotoold --socket-path=%t/.ydotool_socket"
+    ydotool_parser = configparser.ConfigParser(interpolation=None)
+    ydotool_parser.read_string(ydotool_unit.read_text())
+    assert ydotool_parser.get("Service", "ExecStart") == "/usr/bin/ydotoold --socket-path=%t/.ydotool_socket"
 
     voxtype_parser = configparser.ConfigParser(interpolation=None)
     voxtype_parser.read_string(voxtype_unit.read_text())
-    assert "ydotoold.service" in voxtype_parser.get("Unit", "Requires")
-    assert "ydotoold.service" in voxtype_parser.get("Unit", "After")
+    assert "ydotool.service" in voxtype_parser.get("Unit", "Requires").split()
+    assert "ydotool.service" in voxtype_parser.get("Unit", "After").split()
+    assert "ydotoold.service" not in voxtype_parser.get("Unit", "Requires").split()
 
 
-def test_voxtype_sync_script_enables_ydotoold_and_tracks_its_hash():
+def test_voxtype_sync_script_enables_ydotool_disables_legacy_ydotoold_and_tracks_hash():
     rendered = render_for_os(sync_tmpl, "linux")
-    assert "ydotoold.service:" in rendered, rendered
-    assert "enable --now dotoold.service ydotoold.service voxtype.service" in rendered, rendered
+    assert "ydotool.service:" in rendered, rendered
+    assert "disable --now ydotoold.service" in rendered, rendered
+    assert "enable --now dotoold.service ydotool.service voxtype.service" in rendered, rendered
 
 
 tests = [value for name, value in list(globals().items()) if name.startswith("test_")]

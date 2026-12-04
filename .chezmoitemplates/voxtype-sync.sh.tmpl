@@ -43,9 +43,10 @@ fi
 
 {{ if eq .os "linux" -}}
 if command -v systemctl >/dev/null 2>&1 && [[ -n "$VOXTYPE_CMD" && -x "$HOME/.local/bin/dotoold" ]]; then
-  echo "🔄 Reloading and restarting dotoold, ydotoold and voxtype user services..."
+  echo "🔄 Reloading and restarting dotoold, ydotool and voxtype user services..."
+  systemctl --user disable --now ydotoold.service 2>/dev/null || true
   systemctl --user daemon-reload
-  systemctl --user enable --now dotoold.service ydotoold.service voxtype.service
-  systemctl --user restart voxtype.service
+  systemctl --user enable --now dotoold.service ydotool.service voxtype.service
+  systemctl --user restart ydotool.service voxtype.service
 fi
 {{ end -}}
