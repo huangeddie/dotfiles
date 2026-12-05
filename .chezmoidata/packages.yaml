@@ -80,6 +80,15 @@ packages:
     install:
       darwin:
         brew: "cloudflared"
+  codex:
+    role: base
+    install:
+      darwin:
+        custom:
+          executable: "codex"
+          install: |-
+            curl -fsSL https://chatgpt.com/codex/install.sh | sh
+        order: 30
   curl:
     role: base
     install:

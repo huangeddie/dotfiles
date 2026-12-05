@@ -21,7 +21,7 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 
 assert packages["hunk"]["install"]["darwin"]["trusted"] is True
 assert "opencode" not in packages
-assert "codex" not in packages
+assert packages["codex"]["install"]["darwin"]["custom"]["executable"] == "codex"
 assert packages["git-delta"]["install"]["darwin"]["brew"] == "git-delta"
 assert "ghostty" not in packages
 assert packages["gcloud-cli"]["install"]["darwin"]["cask"] == "gcloud-cli"

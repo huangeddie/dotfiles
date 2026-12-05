@@ -91,6 +91,7 @@ alias hd='hunk diff'
 
 # Agent harnesses
 alias cl='claude'
+alias co='codex'
 
 # Multiplexer clients can be remote even when their panes lack SSH variables.
 # Send copies through the terminal in Rex and Herdr, including local panes.
