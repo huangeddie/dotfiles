@@ -338,6 +338,11 @@ packages:
           install: |-
             go install github.com/boyter/scc/v4@latest
         order: 70
+  sccache:
+    role: base
+    install:
+      darwin:
+        brew: "sccache"
   steam:
     role: gaming
     install:

@@ -188,7 +188,7 @@ for name, os, roles in [('darwin-base', 'darwin', ['base']),
     expected = copy.deepcopy(fixture[name])
     expected['homebrew']['trustedCasks'] = ['anomalyco/tap/hex', 'peteonrails/voxtype/voxtype'] if os == 'darwin' else []
     if os == 'darwin':
-        expected['homebrew']['brews'].extend(['scc', 'superfile', 'xcodegen'])
+        expected['homebrew']['brews'].extend(['scc', 'sccache', 'superfile', 'xcodegen'])
         expected['homebrew']['brews'].sort()
     else:
         index = next(i for i, recipe in enumerate(expected['custom']) if recipe['name'] == 'lazygit') + 1

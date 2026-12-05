@@ -21,6 +21,8 @@ export XDG_CONFIG_HOME="$HOME/.config"
 [ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
 
 export GOPATH="$HOME/.local/share/go"
+export SCCACHE_CACHE_SIZE="20G"
+export SCCACHE_DIR="$HOME/.cache/sccache"
 export PATH="$HOME/.local/bin:$PATH"
 export PATH="$HOME/.cargo/bin:$PATH"
 export PATH="$GOPATH/bin:$PATH"

@@ -1,0 +1,4 @@
+{{- if lookPath "sccache" }}
+[build]
+rustc-wrapper = "sccache"
+{{- end }}
