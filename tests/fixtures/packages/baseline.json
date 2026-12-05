@@ -20,11 +20,6 @@
         "executable": "claude",
         "install": "curl -fsSL https://claude.ai/install.sh | bash",
         "name": "claude-code"
-      },
-      {
-        "executable": "codex",
-        "install": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-        "name": "codex"
       }
     ],
     "homebrew": {
@@ -66,7 +61,6 @@
       "casks": [
         "font-jetbrains-mono-nerd-font",
         "gcloud-cli",
-        "ghostty",
         "hex",
         "voxtype"
       ],
@@ -89,7 +83,6 @@
         "ffmpeg",
         "fzf",
         "gh",
-        "ghostty",
         "git",
         "git-delta",
         "golang-go",
@@ -106,6 +99,7 @@
         "ydotool"
       ],
       "remove": [
+        "ghostty",
         "lazygit",
         "steam-devices",
         "steam-installer"
@@ -187,7 +181,6 @@
         "ffmpeg",
         "fzf",
         "gh",
-        "ghostty",
         "git",
         "git-delta",
         "golang-go",
@@ -206,6 +199,7 @@
         "ydotool"
       ],
       "remove": [
+        "ghostty",
         "lazygit"
       ]
     },

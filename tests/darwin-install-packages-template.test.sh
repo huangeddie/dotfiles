@@ -21,8 +21,10 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 
 assert packages["hunk"]["install"]["darwin"]["trusted"] is True
 assert "opencode" not in packages
+assert "codex" not in packages
 assert packages["git-delta"]["install"]["darwin"]["brew"] == "git-delta"
-assert packages["ghostty"]["install"]["darwin"]["cask"] == "ghostty"
+assert "ghostty" not in packages
+assert packages["gcloud-cli"]["install"]["darwin"]["cask"] == "gcloud-cli"
 PY
 
 render_darwin() {
@@ -208,16 +210,16 @@ assert declarations == {
 }, declarations
 PY
 
-render_darwin new-denial '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"packagePolicy":{"deniedPrefixes":["git-delta","codex"]}}'
+render_darwin new-denial '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"packagePolicy":{"deniedPrefixes":["git-delta","gcloud-cli"]}}'
 if grep -Fqx 'brew "git-delta"' "$test_dir/new-denial.sh" ||
-  grep -Fqx 'cask "codex"' "$test_dir/new-denial.sh"; then
+  grep -Fqx 'cask "gcloud-cli"' "$test_dir/new-denial.sh"; then
   echo "new package-policy denials remained in the Brewfile" >&2
   exit 1
 fi
 
-render_darwin legacy-denial '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"blocked_prefixes":["git-delta","codex"]}'
+render_darwin legacy-denial '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"blocked_prefixes":["git-delta","gcloud-cli"]}'
 if grep -Fqx 'brew "git-delta"' "$test_dir/legacy-denial.sh" ||
-  grep -Fqx 'cask "codex"' "$test_dir/legacy-denial.sh"; then
+  grep -Fqx 'cask "gcloud-cli"' "$test_dir/legacy-denial.sh"; then
   echo "legacy package-policy denials remained in the Brewfile" >&2
   exit 1
 fi

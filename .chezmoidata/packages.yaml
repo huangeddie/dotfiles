@@ -80,15 +80,6 @@ packages:
     install:
       darwin:
         brew: "cloudflared"
-  codex:
-    role: base
-    install:
-      darwin:
-        custom:
-          executable: "codex"
-          install: |-
-            curl -fsSL https://chatgpt.com/codex/install.sh | sh
-        order: 30
   curl:
     role: base
     install:
@@ -149,13 +140,6 @@ packages:
         brew: "gh"
       linux:
         apt: ["gh"]
-  ghostty:
-    role: base
-    install:
-      darwin:
-        cask: "ghostty"
-      linux:
-        apt: ["ghostty"]
   git:
     role: base
     install:
@@ -465,4 +449,4 @@ packages:
 
 packageRemovals:
   linux:
-    apt: ["lazygit"]
+    apt: ["ghostty", "lazygit"]
