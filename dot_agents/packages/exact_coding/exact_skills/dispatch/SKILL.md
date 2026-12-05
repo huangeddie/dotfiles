@@ -83,7 +83,6 @@ a CLI. Most common agent harnesses are
 
 - Antigravity
 - Claude Code
-- Codex
 - Jetski
 - Pi
 
