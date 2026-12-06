@@ -15,7 +15,7 @@ SH
 chmod +x "$tmp_dir/pi"
 export PATH="$tmp_dir:$PATH"
 . "$repo_dir/dot_bash_aliases"
-unset HERDR_ENV REX_SESSION PI_CLIPBOARD_OSC52 SSH_CLIENT
+unset HERDR_ENV REX_BLOCK REX_SESSION PI_CLIPBOARD_OSC52 SSH_CLIENT
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
@@ -24,6 +24,11 @@ assert_pi_environment() {
   expected=$(printf 'osc52=%s\nssh=%s\narg=two words\narg=\n' "$1" "$2")
   [ "$actual" = "$expected" ] || fail "$3: $actual"
 }
+
+test_rex_block_enables_remote_copy_without_fabricating_ssh() (
+  export REX_BLOCK=block:test
+  assert_pi_environment 1 unset 'Rex block remote copying'
+)
 
 test_rex_enables_remote_copy_without_fabricating_ssh() (
   export REX_SESSION=session:test
@@ -55,6 +60,7 @@ test_remote_launch_preserves_exit_status_and_parent_environment() (
   [ "${SSH_CLIENT-unset}" = unset ] || fail 'SSH marker leaked to parent'
 )
 
+test_rex_block_enables_remote_copy_without_fabricating_ssh
 test_rex_enables_remote_copy_without_fabricating_ssh
 test_herdr_enables_remote_copy_without_fabricating_ssh
 test_local_launch_preserves_default_and_explicit_settings
