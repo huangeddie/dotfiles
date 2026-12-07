@@ -41,7 +41,7 @@ mkdir -p "$execution_source"
 cp -R "$source_dir/.chezmoitemplates" "$source_dir/.chezmoidata" "$execution_source/"
 cp "$source_dir/run_onchange_before_darwin-install-packages.sh.tmpl" "$execution_source/"
 cat >"$execution_source/.chezmoidata/packages.yaml" <<'JSON'
-{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","gaming"],"darwin":["base"]}},"packages":{"hunk":{"role":"base","install":{"darwin":{"brew":"modem-dev/tap/hunk","trusted":true}}},"example-tool":{"role":"base","install":{"darwin":{"brew":"example/tap/tool","trusted":true}}},"ghostty":{"role":"base","install":{"darwin":{"cask":"ghostty"}}},"voxtype":{"role":"base","install":{"darwin":{"cask":"voxtype","tap":"peteonrails/voxtype","trusted":true}}}},"packageRemovals":{"linux":{"apt":[]}}}
+{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","gaming"],"darwin":["base"]}},"packages":{"hunk":{"role":"base","install":{"darwin":{"brew":"modem-dev/tap/hunk","trusted":true}}},"example-tool":{"role":"base","install":{"darwin":{"brew":"example/tap/tool","trusted":true}}},"ghostty":{"role":"base","install":{"darwin":{"cask":"ghostty"}}},"example-cask":{"role":"base","install":{"darwin":{"cask":"example-cask","tap":"example/example-cask","trusted":true}}}},"packageRemovals":{"linux":{"apt":[]}}}
 JSON
 render_execution() {
   local name=$1 override=$2
@@ -149,8 +149,8 @@ assert sorted(declarations) == sorted([
     'brew "modem-dev/tap/hunk", trusted: true',
     'brew "example/tap/tool", trusted: true',
     'cask "ghostty"',
-    'cask "peteonrails/voxtype/voxtype", trusted: true',
-    'tap "peteonrails/voxtype"',
+    'cask "example/example-cask/example-cask", trusted: true',
+    'tap "example/example-cask"',
 ]), declarations
 PY
 
@@ -159,7 +159,7 @@ assert_render_failure \
   '{"chezmoi":{"os":"darwin"},"machineRoles":["base","gaming"]}' \
   'machine role "gaming" is not supported on darwin'
 
-render_execution denied-tap '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"packagePolicy":{"deniedPrefixes":["modem-dev/tap","voxtype"]}}'
+render_execution denied-tap '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"packagePolicy":{"deniedPrefixes":["modem-dev/tap","example-cask"]}}'
 denied_tap_calls="$test_dir/denied-tap-calls"
 denied_tap_brewfile="$test_dir/denied-tap-Brewfile"
 PATH="$fake_bin:/usr/bin:/bin" \
@@ -169,7 +169,7 @@ BREW_CALLS="$denied_tap_calls" \
 BREWFILE_INPUT="$denied_tap_brewfile" \
   bash "$test_dir/denied-tap.sh"
 if grep -Fq 'trust --formula modem-dev/tap/hunk' "$denied_tap_calls" ||
-  grep -Fq 'trust --cask peteonrails/voxtype/voxtype' "$denied_tap_calls"; then
+  grep -Fq 'trust --cask example/example-cask/example-cask' "$denied_tap_calls"; then
   echo "denied package was still granted trust" >&2
   exit 1
 fi
@@ -185,9 +185,9 @@ assert declarations == {
 }, declarations
 PY
 
-render_execution legacy-denial '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"blocked_prefixes":["modem-dev/tap","voxtype"]}'
+render_execution legacy-denial '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"blocked_prefixes":["modem-dev/tap","example-cask"]}'
 if grep -Fq 'modem-dev/tap/hunk' "$test_dir/legacy-denial.sh" ||
-  grep -Fq 'voxtype' "$test_dir/legacy-denial.sh"; then
+  grep -Fq 'example-cask' "$test_dir/legacy-denial.sh"; then
   echo "legacy package-policy denials remained in the Brewfile" >&2
   exit 1
 fi

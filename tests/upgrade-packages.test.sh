@@ -86,9 +86,9 @@ def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualif
         "packages": {
             "hunk": {"role": "base", "install": {"darwin": {"brew": "modem-dev/tap/hunk", "trusted": True}}},
             "ghostty": {"role": "base", "install": {"darwin": {"cask": "ghostty"}}},
-            "voxtype": {
+            "example-cask": {
                 "role": "base",
-                "install": {"darwin": {"cask": "voxtype", "tap": "peteonrails/voxtype", "trusted": True}},
+                "install": {"darwin": {"cask": "example-cask", "tap": "example/example-cask", "trusted": True}},
             },
             "cargo": {
                 "role": "base",
@@ -146,10 +146,10 @@ def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualif
     assert "--verbose" in calls[0] and "--no-upgrade" not in calls[0], calls
     assert not pathlib.Path(brewfile_path_record.read_text()).exists(), "temp Brewfile leaked on success"
     assert sorted(brewfile_copy.read_text().splitlines()) == sorted([
-        'tap "peteonrails/voxtype"',
+        'tap "example/example-cask"',
         'brew "modem-dev/tap/hunk", trusted: true',
         'cask "ghostty"',
-        'cask "peteonrails/voxtype/voxtype", trusted: true',
+        'cask "example/example-cask/example-cask", trusted: true',
     ]), brewfile_copy.read_text()
 
     # Denied prefix filtering + temp file cleanup on failure
@@ -161,7 +161,7 @@ def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualif
                 "chezmoi": {"os": "darwin"},
                 "machineRoles": ["base"],
                 "upgradePackages": True,
-                "packagePolicy": {"deniedPrefixes": ["modem-dev/tap", "voxtype"]},
+                "packagePolicy": {"deniedPrefixes": ["modem-dev/tap", "example-cask"]},
             },
         ).stdout
     )

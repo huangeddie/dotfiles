@@ -86,19 +86,19 @@ trust = {'hunk': {'role': 'base', 'install': {'darwin': {'brew': 'modem-dev/tap/
 success('trusted brew denied', empty, packages=trust, os='darwin', denied=['modem-dev'])
 expected = copy.deepcopy(empty); expected['homebrew']['brews'] = ['modem-dev/tap/hunk']; expected['homebrew']['trustedFormulae'] = ['modem-dev/tap/hunk']
 success('trusted brew selected', expected, packages=trust, os='darwin')
-cask = {'voxtype': {'role': 'base', 'install': {'darwin': {'cask': 'voxtype', 'tap': 'peteonrails/voxtype', 'trusted': True}}}}
+cask = {'example-cask': {'role': 'base', 'install': {'darwin': {'cask': 'example-cask', 'tap': 'example/example-cask', 'trusted': True}}}}
 expected = copy.deepcopy(empty)
-expected['homebrew'].update(casks=['voxtype'], taps=['peteonrails/voxtype'], trustedCasks=['peteonrails/voxtype/voxtype'])
+expected['homebrew'].update(casks=['example-cask'], taps=['example/example-cask'], trustedCasks=['example/example-cask/example-cask'])
 success('trusted cask uses qualified trust name', expected, packages=cask, os='darwin')
-success('denied cask receives no trust', empty, packages=cask, os='darwin', denied=['voxtype'])
+success('denied cask receives no trust', empty, packages=cask, os='darwin', denied=['example-cask'])
 success('cask on another platform receives no trust', empty, packages=cask)
-cask['voxtype']['install']['darwin']['trusted'] = False
+cask['example-cask']['install']['darwin']['trusted'] = False
 expected['homebrew']['trustedCasks'] = []
 success('explicitly untrusted cask receives no trust', expected, packages=cask, os='darwin')
-cask['voxtype']['install']['darwin'].update(cask='peteonrails/voxtype/voxtype', trusted=True)
-expected['homebrew'].update(casks=['peteonrails/voxtype/voxtype'], trustedCasks=['peteonrails/voxtype/voxtype'])
+cask['example-cask']['install']['darwin'].update(cask='example/example-cask/example-cask', trusted=True)
+expected['homebrew'].update(casks=['example/example-cask/example-cask'], trustedCasks=['example/example-cask/example-cask'])
 success('qualified cask trust is not prefixed twice', expected, packages=cask, os='darwin')
-del cask['voxtype']['install']['darwin']['tap']
+del cask['example-cask']['install']['darwin']['tap']
 expected['homebrew']['taps'] = []
 success('qualified cask trust needs no explicit tap', expected, packages=cask, os='darwin')
 taps = {'a': {'role': 'base', 'install': {'darwin': {'brew': 'a', 'tap': 'vendor/tap'}}}, 'b': {'role': 'base', 'install': {'darwin': {'cask': 'b', 'tap': 'vendor/tap'}}}}
