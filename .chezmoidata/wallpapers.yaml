@@ -1,0 +1,12 @@
+# Declarative desktop wallpapers synced into ~/Pictures/Wallpapers/ by
+# run_onchange_after_sync-wallpapers.sh.tmpl.
+wallpapers:
+  Monet/bassin-d-argenteuil.jpg: https://upload.wikimedia.org/wikipedia/commons/2/25/Claude_Monet_-_Bassin_d%27Argenteuil_-_Google_Art_Project.jpg
+  Monet/bodmer-oak-fontainebleau.jpg: https://upload.wikimedia.org/wikipedia/commons/f/fa/Monet_-_the-bodmer-oak-fontainebleau.jpg
+  Monet/grainstacks-in-bright-sunlight-1890.jpg: https://upload.wikimedia.org/wikipedia/commons/1/13/Claude_Monet_-_Grainstacks_in_Bright_Sunlight_%281890%29_Google_Art_Project.jpg
+  Monet/haystacks-end-of-summer.jpg: https://upload.wikimedia.org/wikipedia/commons/f/ff/Claude_Monet_-_Haystacks%2C_end_of_Summer_-_Google_Art_Project.jpg
+  Monet/la-corniche-near-monaco.jpg: https://upload.wikimedia.org/wikipedia/commons/5/5d/Claude_Monet_-_La_Corniche_near_Monaco_-_Google_Art_Project.jpg
+  Monet/le-parc-monceau.jpg: https://upload.wikimedia.org/wikipedia/commons/9/99/Claude_Monet_-_Le_parc_Monceau.jpg
+  Monet/the-japanese-footbridge-1899.jpg: https://upload.wikimedia.org/wikipedia/commons/3/31/Claude_Monet%2C_The_Japanese_Footbridge%2C_1899%2C_NGA_74796.jpg
+  Monet/water-lilies-setting-sun.jpg: https://upload.wikimedia.org/wikipedia/commons/6/66/Claude_Monet_-_The_Water_Lilies_-_Setting_Sun_-_Google_Art_Project.jpg
+  Monet/waterlilies.jpg: https://upload.wikimedia.org/wikipedia/commons/e/e4/Claude_Monet_-_Waterlilies_-_Google_Art_Project.jpg
