@@ -1,8 +1,8 @@
 # Agent Harness Config
 
-There're many terminal agent harnesses e.g. Codex CLI, Claude Code, Pi. _We aim
-to decouple as much of our agent configuration from specific harness
-implemenations as much as possible_.
+There're many terminal agent harnesses e.g. Claude Code, Pi, Antigravity. _We
+aim to decouple as much of our agent configuration from specific harness
+implementations as much as possible_.
 
 As such, we make it an effort to put most of our agent configs including skills,
 prompts, and context files under @dot_agents/.
@@ -12,14 +12,14 @@ Directory structure:
 ```text
 dot_agents/
 ├── AGENTS.md                    # Shared agent instructions; applies to ~/.agents/AGENTS.md.
-├── exact_plugins/               # Shared plugin marketplace; applies to ~/.agents/plugins/.
-│   └── marketplace.json         # Codex marketplace catalog.
+├── dot_claude-plugin/           # Claude Code marketplace; applies to ~/.agents/.claude-plugin/.
+│   └── marketplace.json
 └── packages/                    # Shared package registry; applies to ~/.agents/packages/.
     └── exact_<package>/         # Non-exact parent lets other chezmoi layers add packages.
         ├── exact_skills/        # Shared skills; applies to skills/.
         ├── dot_claude-plugin/   # Claude Code manifest; applies to .claude-plugin/.
-        ├── dot_codex-plugin/    # Codex CLI manifest; applies to .codex-plugin/.
         ├── gemini-extension.json
+        ├── plugin.json
         └── package.json         # Pi package manifest.
 ```
 

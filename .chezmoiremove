@@ -12,4 +12,12 @@
 .local/bin/check-superpowers-freshness
 .agents/packages/devops/skills/chezmoi
 .config/systemd/user/ydotoold.service
+.codex/config.toml
+.codex/hooks.json
+.codex/AGENTS.md
+.codex/packages
+.codex/plugins
+.local/bin/codex
+.local/bin/codex-code-mode-host
+.agents/plugins
 .config/ghostty

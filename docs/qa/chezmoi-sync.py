@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manual filesystem/chezmoi QA. No network, real plugins, or daemon restart."""
+"""Manual filesystem/chezmoi QA. No network."""
 from pathlib import Path
 import os
 import runpy
@@ -12,18 +12,13 @@ with tempfile.TemporaryDirectory(prefix='chezmoi-sync-qa-') as temporary:
     root = Path(temporary)
     source, destination = root / 'source', root / 'destination'
     (source / 'dot_agents').mkdir(parents=True)
-    (source / 'dot_codex').mkdir()
-    manifest = source / 'dot_agents/packages/exact_example/dot_codex-plugin/plugin.json'
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text('{"name": "example", "skills": "./skills/"}')
-    (source / 'dot_agents/packages/exact_non-codex').mkdir()
-    (source / 'dot_agents/packages/exact_non-codex/README.md').write_text('No Codex manifest')
+    (source / 'dot_gemini').mkdir()
     (destination / '.agents').mkdir(parents=True)
-    (destination / '.codex').mkdir()
+    (destination / '.gemini').mkdir()
     (source / 'dot_agents/AGENTS.md').write_text('current instructions\n')
-    (source / 'dot_codex/symlink_AGENTS.md').write_text('../.agents/AGENTS.md\n')
+    (source / 'dot_gemini/symlink_GEMINI.md').write_text('../.agents/AGENTS.md\n')
     (destination / '.agents/AGENTS.md').write_text('stale instructions\n')
-    (destination / '.codex/AGENTS.md').write_text('stale copy\n')
+    (destination / '.gemini/GEMINI.md').write_text('stale copy\n')
     # A targeted refresh must not execute unrelated chezmoi hooks.
     (source / 'run_before_fail.sh').write_text('#!/bin/sh\nexit 99\n')
     config = root / 'chezmoi.toml'
@@ -34,16 +29,14 @@ with tempfile.TemporaryDirectory(prefix='chezmoi-sync-qa-') as temporary:
                   '--config', str(config), '--cache', str(root / 'cache'),
                   '--persistent-state', str(root / 'state'), *command[1:]]
         return subprocess.run(actual, check=True, capture_output=True, text=True).stdout
-    targets = [str(destination / '.agents'), str(destination / '.codex/AGENTS.md')]
+    targets = [str(destination / '.agents'), str(destination / '.gemini/GEMINI.md')]
     status_command = ['chezmoi', 'status', '--exclude', 'scripts', '--refresh-externals=never', *targets]
     assert script['pending_targets'](run(status_command)), 'RED: stale fixture must be detected'
-    script['sync'](run, targets, [], restart=False)
+    script['sync'](run, targets)
     assert not script['pending_targets'](run(status_command)), 'GREEN: pending changes remain'
-    assert script['package_plugins'](destination) == ['example@local-agents']
-    assert script['missing_plugins'](script['package_plugins'](destination), []) == ['example@local-agents']
-    assert (destination / '.codex/AGENTS.md').is_symlink()
-    assert (destination / '.codex/AGENTS.md').read_text() == 'current instructions\n'
-    script['sync'](run, targets, [], restart=False)
+    assert (destination / '.gemini/GEMINI.md').is_symlink()
+    assert (destination / '.gemini/GEMINI.md').read_text() == 'current instructions\n'
+    script['sync'](run, targets)
     assert not script['pending_targets'](run(status_command)), 'Repeat refresh must be idempotent'
     cached = root / 'cached'
     cached.mkdir()
@@ -79,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix='chezmoi-sync-qa-') as temporary:
                                           local_git, script['snapshot'], Path.is_dir)
 
     # Layered sources: a nested layer tracks a real upstream; the configured
-    # source overlays .agents but does not manage .codex/AGENTS.md.
+    # source overlays .agents but does not manage .gemini/GEMINI.md.
     identity = ['-c', 'user.name=QA', '-c', 'user.email=qa@example.com', '-c', 'commit.gpgsign=false']
     def commit(checkout, message):
         git('-C', str(checkout), 'add', '.')
@@ -88,9 +81,9 @@ with tempfile.TemporaryDirectory(prefix='chezmoi-sync-qa-') as temporary:
     git('init', '-q', '--bare', '-b', 'main', str(bare))
     git('clone', '-q', bare.as_uri(), str(author))
     (author / 'dot_agents').mkdir()
-    (author / 'dot_codex').mkdir()
+    (author / 'dot_gemini').mkdir()
     (author / 'dot_agents/AGENTS.md').write_text('layer v1\n')
-    (author / 'dot_codex/symlink_AGENTS.md').write_text('../.agents/AGENTS.md\n')
+    (author / 'dot_gemini/symlink_GEMINI.md').write_text('../.agents/AGENTS.md\n')
     commit(author, 'v1')
     git('-C', str(author), 'push', '-q', 'origin', 'HEAD:main')
     (work / 'dot_agents/hooks').mkdir(parents=True)
@@ -102,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix='chezmoi-sync-qa-') as temporary:
     commit(author, 'v2')
     git('-C', str(author), 'push', '-q', 'origin', 'HEAD:main')
     layered_home = root / 'layered-home'
-    (layered_home / '.codex').mkdir(parents=True)
+    (layered_home / '.gemini').mkdir(parents=True)
     layer = script['resolve_layers']([{'source': '_personal', 'persistentState': 'layer-state'}], work, root)[0]
     def chezmoi_command(command):
         extra = [] if '--source' in command else ['--source', str(work), '--persistent-state', str(root / 'work-state')]
@@ -115,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='chezmoi-sync-qa-') as temporary:
     def managed(args, target):
         command = chezmoi_command(['chezmoi', *args, 'source-path', target])
         return subprocess.run(command, capture_output=True).returncode == 0
-    layered_targets = [str(layered_home / '.agents'), str(layered_home / '.codex/AGENTS.md')]
+    layered_targets = [str(layered_home / '.agents'), str(layered_home / '.gemini/GEMINI.md')]
     layered_sources = [script['layer_args'](layer), []]
     assert script['managed_targets'](managed, [], layered_targets) == layered_targets[:1]
     status = script['inspect_layer'](layered_run, layer)
@@ -123,7 +116,7 @@ with tempfile.TemporaryDirectory(prefix='chezmoi-sync-qa-') as temporary:
     (work / '_personal/dot_agents/AGENTS.md').write_text('local edit\n')
     dirty = script['inspect_layer'](layered_run, layer)
     try:
-        script['sync'](layered_run, layered_targets, [], restart=False, layers=[(layer, dirty)],
+        script['sync'](layered_run, layered_targets, layers=[(layer, dirty)],
                        sources=layered_sources, managed=managed)
         raise AssertionError('RED: dirty layer must abort sync')
     except ValueError as error:
@@ -131,15 +124,15 @@ with tempfile.TemporaryDirectory(prefix='chezmoi-sync-qa-') as temporary:
     assert not (layered_home / '.agents').exists(), 'Dirty layer abort must precede apply'
     git('-C', str(work / '_personal'), 'checkout', '-q', '--', '.')
     def verify_layered():
-        stale, _ = script['inspect'](layered_targets, layered_home / '.codex', layered_home,
-                                     sources=layered_sources, codex_cli=False,
-                                     run=layered_run, managed=managed)
+        stale = script['inspect'](layered_targets, layered_home,
+                                  sources=layered_sources,
+                                  run=layered_run, managed=managed)
         assert not stale, f'Layered verify failed: {stale}'
-    script['sync'](layered_run, layered_targets, [], restart=False, verify=verify_layered,
+    script['sync'](layered_run, layered_targets, verify=verify_layered,
                    layers=[(layer, script['inspect_layer'](layered_run, layer))],
-                   sources=layered_sources, managed=managed, codex_cli=False)
+                   sources=layered_sources, managed=managed)
     assert (layered_home / '.agents/AGENTS.md').read_text() == 'layer v2\nwork override\n'
     assert (layered_home / '.agents/hooks/hook.sh').read_text() == 'work hook\n'
-    assert (layered_home / '.codex/AGENTS.md').is_symlink()
+    assert (layered_home / '.gemini/GEMINI.md').is_symlink()
     assert script['layer_messages'](layer, script['inspect_layer'](layered_run, layer)) == ([], [])
-print('PASS: stale detection, forced apply, symlink repair, script exclusion, idempotence, manifest discovery, cache comparison, nested external discovery, local Git upstream red/green, layer upstream fast-forward, layered apply with managed filtering, dirty layer guard')
+print('PASS: stale detection, forced apply, symlink repair, script exclusion, idempotence, snapshot comparison, nested external discovery, local Git upstream red/green, layer upstream fast-forward, layered apply with managed filtering, dirty layer guard')

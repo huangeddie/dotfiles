@@ -1,6 +1,5 @@
 """Deterministic unit tests; subprocesses and file snapshots are faked."""
 import runpy
-import subprocess
 import unittest
 from pathlib import Path
 
@@ -12,96 +11,38 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(script['pending_targets']('M  .agents/AGENTS.md\n'), [])
 
     def test_pending_changes_preserve_paths_with_spaces(self):
-        self.assertEqual(script['pending_targets'](' M .agents/a b\n A .codex/AGENTS.md\n'),
-                         ['.agents/a b', '.codex/AGENTS.md'])
+        self.assertEqual(script['pending_targets'](' M .agents/a b\n A .agents/AGENTS.md\n'),
+                         ['.agents/a b', '.agents/AGENTS.md'])
 
-    def test_only_installed_local_marketplace_plugins_are_selected(self):
-        local = {'pluginId': 'coding@local-agents', 'marketplaceName': 'local-agents',
-                 'installed': True, 'enabled': True}
-        remote = dict(local, marketplaceName='other')
-        absent = dict(local, installed=False)
-        self.assertEqual(script['local_plugins']([local, remote, absent]), [local])
-
-    def test_changed_missing_and_extra_cache_files_are_reported(self):
+    def test_changed_missing_and_extra_files_are_reported(self):
         self.assertEqual(script['differences']({'a': b'new', 'b': b'b'},
                                                {'a': b'old', 'c': b'c'}), ['a', 'b', 'c'])
 
     def test_identical_snapshots_return_no_differences(self):
         self.assertEqual(script['differences']({'a': b'a'}, {'a': b'a'}), [])
 
-    def test_refresh_applies_only_targets_then_reinstalls_then_restarts(self):
+    def test_sync_applies_only_targets_then_verifies(self):
         calls = []
-        script['sync'](calls.append, ['/home/a/.agents', '/home/a/.codex/AGENTS.md'],
-                          [{'pluginId': 'coding@local-agents', 'enabled': True}])
+        script['sync'](calls.append, ['/home/a/.agents'], verify=lambda: calls.append(['verify']))
         self.assertEqual(calls, [
-            ['chezmoi', 'apply', '--force', '--exclude', 'scripts', '--refresh-externals=always', '/home/a/.agents', '/home/a/.codex/AGENTS.md'],
-            ['codex', 'plugin', 'remove', 'coding@local-agents'],
-            ['codex', 'plugin', 'add', 'coding@local-agents'],
-            ['codex', 'app-server', 'daemon', 'restart']])
+            ['chezmoi', 'apply', '--force', '--exclude', 'scripts', '--refresh-externals=always', '/home/a/.agents'],
+            ['verify']])
 
-    def test_no_restart_omits_daemon_command(self):
-        calls = []
-        script['sync'](calls.append, ['target'], [], restart=False)
-        self.assertEqual(len(calls), 1)
-
-    def test_disabled_plugin_aborts_before_mutation(self):
-        calls = []
-        with self.assertRaisesRegex(ValueError, 'disabled'):
-            script['sync'](calls.append, ['target'], [{'enabled': False}])
-        self.assertEqual(calls, [])
-
-    def test_apply_failure_prevents_plugin_removal_and_restart(self):
+    def test_apply_failure_prevents_verification(self):
         calls = []
         def fail(command):
             calls.append(command)
             raise RuntimeError('apply failed')
         with self.assertRaisesRegex(RuntimeError, 'apply failed'):
-            script['sync'](fail, ['target'], [])
+            script['sync'](fail, ['target'], verify=lambda: calls.append(['verify']))
         self.assertEqual(len(calls), 1)
 
-
-
-    def test_missing_packages_include_every_uninstalled_local_selector(self):
-        installed = [{'pluginId': 'coding@local-agents'}]
-        self.assertEqual(script['missing_plugins'](
-            ['superpowers@local-agents', 'coding@local-agents', 'assistant@local-agents'],
-            installed), ['assistant@local-agents', 'superpowers@local-agents'])
-
-    def test_sync_discovers_after_apply_and_installs_missing_packages_before_verification(self):
-        calls = []
-        def discover():
-            self.assertEqual(calls[0][0:2], ['chezmoi', 'apply'])
-            return ['assistant@local-agents', 'coding@local-agents', 'devops@local-agents',
-                    'superpowers@local-agents']
-        script['sync'](calls.append, ['target'],
-                          [{'pluginId': 'coding@local-agents', 'enabled': True}],
-                          discover=discover, verify=lambda: calls.append(['verify']))
-        self.assertEqual(calls[1:], [
-            ['codex', 'plugin', 'remove', 'coding@local-agents'],
-            ['codex', 'plugin', 'add', 'coding@local-agents'],
-            ['codex', 'plugin', 'add', 'assistant@local-agents'],
-            ['codex', 'plugin', 'add', 'devops@local-agents'],
-            ['codex', 'plugin', 'add', 'superpowers@local-agents'],
-            ['verify'], ['codex', 'app-server', 'daemon', 'restart']])
-
-    def test_install_failure_reports_recovery_and_prevents_verification_and_restart(self):
-        calls = []
-        def run(command):
-            calls.append(command)
-            if command[:3] == ['codex', 'plugin', 'add']:
-                raise RuntimeError('install failed')
-        with self.assertRaisesRegex(RuntimeError, 'Recover with: codex plugin add assistant@local-agents'):
-            script['sync'](run, ['target'], [],
-                              discover=lambda: ['assistant@local-agents'],
-                              verify=lambda: calls.append(['verify']))
-        self.assertEqual(calls[1:], [['codex', 'plugin', 'add', 'assistant@local-agents']])
-
-    def test_verification_failure_prevents_restart(self):
+    def test_verification_failure_propagates(self):
         calls = []
         def verify():
             raise RuntimeError('verification failed')
         with self.assertRaisesRegex(RuntimeError, 'verification failed'):
-            script['sync'](calls.append, ['target'], [], verify=verify)
+            script['sync'](calls.append, ['target'], verify=verify)
         self.assertEqual(len(calls), 1)
 
 
@@ -175,34 +116,6 @@ class UpstreamTest(unittest.TestCase):
             self.check(failure=True)
 
 
-class CodexCliTest(unittest.TestCase):
-    def test_codex_cli_is_detected_by_version_banner(self):
-        calls = []
-        def run(command):
-            calls.append(command)
-            return 'codex-cli 0.153.4\n'
-        self.assertTrue(script['codex_cli_available'](run))
-        self.assertEqual(calls, [['codex', '--version']])
-
-    def test_unrelated_codex_binary_or_missing_command_is_not_codex_cli(self):
-        def missing(command):
-            raise FileNotFoundError('codex')
-        def failing(command):
-            raise subprocess.CalledProcessError(1, command)
-        google_file_printer = lambda command: 'codex\nBuilt on Sep 21 2026 08:15:53\n'
-        for run in (google_file_printer, missing, failing):
-            with self.subTest(run=run):
-                self.assertFalse(script['codex_cli_available'](run))
-
-    def test_sync_without_codex_cli_applies_files_without_plugin_commands_or_restart(self):
-        calls = []
-        script['sync'](calls.append, ['/h/.agents'], [], discover=lambda: ['coding@local-agents'],
-                       verify=lambda: calls.append(['verify']), codex_cli=False)
-        self.assertEqual(calls, [
-            ['chezmoi', 'apply', '--force', '--exclude', 'scripts', '--refresh-externals=always', '/h/.agents'],
-            ['verify']])
-
-
 class LayerTest(unittest.TestCase):
     layer = {'name': '_personal', 'source': Path('/work/_personal'),
              'state': Path('/config/personal-state.boltdb')}
@@ -266,18 +179,18 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(notices, ['Layer _personal has no upstream branch; not checked'])
 
     def test_targets_unmanaged_by_a_source_are_excluded_from_its_commands(self):
-        managed = lambda args, target: not (args == [] and target.endswith('.codex/AGENTS.md'))
-        self.assertEqual(script['managed_targets'](managed, [], ['/h/.agents', '/h/.codex/AGENTS.md']),
+        managed = lambda args, target: not (args == [] and target.endswith('.agents/extra'))
+        self.assertEqual(script['managed_targets'](managed, [], ['/h/.agents', '/h/.agents/extra']),
                          ['/h/.agents'])
 
     def test_layers_apply_in_declared_order_before_configured_source(self):
         calls = []
         args = script['layer_args'](self.layer)
         managed = lambda source, target: source == args or target == '/h/.agents'
-        script['sync'](calls.append, ['/h/.agents', '/h/.codex/AGENTS.md'], [], restart=False,
+        script['sync'](calls.append, ['/h/.agents', '/h/.agents/extra'],
                        sources=[args, []], managed=managed)
         apply = ['apply', '--force', '--exclude', 'scripts', '--refresh-externals=always']
-        self.assertEqual(calls, [['chezmoi', *args, *apply, '/h/.agents', '/h/.codex/AGENTS.md'],
+        self.assertEqual(calls, [['chezmoi', *args, *apply, '/h/.agents', '/h/.agents/extra'],
                                  ['chezmoi', *apply, '/h/.agents']])
 
     def test_later_source_overrides_pending_target_from_earlier_layer(self):
@@ -293,17 +206,15 @@ class LayerTest(unittest.TestCase):
             if source == []:
                 return target in ('/h/.agents', '/h/.agents/AGENTS.md', '/h/.agents/hooks/hook.sh')
             return True
-        stale, plugins = script['inspect'](
-            ['/h/.agents', '/h/.codex/AGENTS.md'], Path('/h/.codex'), Path('/h'),
-            sources=[args, []], codex_cli=False, run=run, managed=managed)
+        stale = script['inspect'](
+            ['/h/.agents'], Path('/h'), sources=[args, []], run=run, managed=managed)
         self.assertEqual(stale, [
             'Unapplied: .agents/packages/coding/SKILL.md',
             'Unapplied: .agents/hooks/hook.sh'])
-        self.assertEqual(plugins, [])
 
     def test_sync_fast_forwards_layers_before_applying(self):
         calls = []
-        script['sync'](calls.append, ['/h/.agents'], [], restart=False,
+        script['sync'](calls.append, ['/h/.agents'],
                        layers=[(self.layer, dict(self.current, behind=1))])
         self.assertEqual(calls[0], ['git', '-C', '/work/_personal', 'merge', '--ff-only', '--quiet', '@{u}'])
         self.assertEqual(calls[1][:2], ['chezmoi', 'apply'])
@@ -312,7 +223,7 @@ class LayerTest(unittest.TestCase):
         for status in (self.current, dict(self.current, ahead=2), dict(self.current, upstream=None)):
             calls = []
             with self.subTest(status=status):
-                script['sync'](calls.append, ['/h/.agents'], [], restart=False, layers=[(self.layer, status)])
+                script['sync'](calls.append, ['/h/.agents'], layers=[(self.layer, status)])
                 self.assertEqual([call[0] for call in calls], ['chezmoi'])
 
     def test_dirty_or_diverged_layer_aborts_sync_before_mutation(self):
@@ -320,7 +231,7 @@ class LayerTest(unittest.TestCase):
                                 (dict(self.current, ahead=1, behind=1), 'diverged')):
             calls = []
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
-                script['sync'](calls.append, ['/h/.agents'], [], layers=[(self.layer, status)])
+                script['sync'](calls.append, ['/h/.agents'], layers=[(self.layer, status)])
             self.assertEqual(calls, [])
 
 

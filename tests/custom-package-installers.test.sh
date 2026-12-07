@@ -19,7 +19,7 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 assert packages["cargo"]["install"]["darwin"]["order"] == 10
 assert packages["cargo"]["install"]["linux"]["order"] == 60
 assert packages["claude-code"]["install"]["darwin"]["order"] == 20
-assert packages["codex"]["install"]["darwin"]["order"] == 30
+assert "codex" not in packages
 assert packages["antigravity"]["install"]["darwin"]["order"] == 40
 for name, order in (("television", 10), ("zoxide", 20), ("herdr", 30),
                     ("tailscale", 40), ("bun", 50), ("dotool", 80), ("voxtype", 90)):
