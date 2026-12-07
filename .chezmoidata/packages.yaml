@@ -256,12 +256,13 @@ packages:
       darwin:
         brew: "node"
       linux:
-        apt: ["nodejs"]
-  npm:
-    role: base
-    install:
-      linux:
-        apt: ["npm"]
+        # NodeSource's nodejs bundles npm; Ubuntu's npm package conflicts with it.
+        custom:
+          executable: "node"
+          install: |-
+            curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+            sudo apt-get install -y nodejs
+        order: 40
   nvtop:
     role: base
     install:
