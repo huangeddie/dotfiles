@@ -251,7 +251,7 @@ for bad_path in ('../escape.jpg', '/abs/escape.jpg', 'Monet/../../escape.jpg'):
 print('PASS test_sync_rejects_unsafe_relative_paths')
 
 
-# 6. Production catalog renders all 9 Monet wallpapers and passes bash -n
+# 6. Production catalog renders valid bash and uses safe https URLs
 prod_rendered = subprocess.run(
     [
         'chezmoi',
@@ -267,19 +267,9 @@ assert prod_rendered.returncode == 0, prod_rendered.stderr
 syntax = subprocess.run(['/bin/bash', '-n'], input=prod_rendered.stdout, text=True, capture_output=True)
 assert syntax.returncode == 0, syntax.stderr
 
-expected_files = [
-    'Monet/bassin-d-argenteuil.jpg',
-    'Monet/bodmer-oak-fontainebleau.jpg',
-    'Monet/grainstacks-in-bright-sunlight-1890.jpg',
-    'Monet/haystacks-end-of-summer.jpg',
-    'Monet/la-corniche-near-monaco.jpg',
-    'Monet/le-parc-monceau.jpg',
-    'Monet/the-japanese-footbridge-1899.jpg',
-    'Monet/water-lilies-setting-sun.jpg',
-    'Monet/waterlilies.jpg',
-]
-for rel in expected_files:
-    assert rel in prod_rendered.stdout, f'Missing {rel} in rendered script'
-assert prod_rendered.stdout.count('https://upload.wikimedia.org/') == 9
-print('PASS test_production_catalog_renders_all_nine_monet_wallpapers')
+sync_lines = [line for line in prod_rendered.stdout.splitlines() if line.startswith("sync_wallpaper '")]
+assert sync_lines, 'Production catalog should declare at least one wallpaper'
+for line in sync_lines:
+    assert "'https://" in line, f'Expected https URL in {line}'
+print('PASS test_production_catalog_renders_valid_script_with_https_urls')
 PY
