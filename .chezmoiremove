@@ -21,3 +21,15 @@
 .local/bin/codex-code-mode-host
 .agents/plugins
 .config/ghostty
+.config/voxtype
+.config/systemd/user/voxtype.service
+.config/systemd/user/ydotool.service
+.config/systemd/user/dotoold.service
+.config/systemd/user/default.target.wants/voxtype.service
+.config/systemd/user/default.target.wants/ydotool.service
+.config/systemd/user/default.target.wants/dotoold.service
+.local/bin/voxtype
+.local/bin/dotool
+.local/bin/dotoolc
+.local/bin/dotoold
+.local/share/voxtype
