@@ -30,6 +30,10 @@
 {{- end -}}
 {{- $denied := concat $newDenied $legacyDenied | uniq -}}
 
+# Keep managed directories such as ~/.local/bin out of group/world write reach;
+# installers like Hex refuse them, and Ubuntu's default umask is 0002.
+umask = 0o022
+
 [data]
 machineRoles = [
 {{ range $roles }}  {{ . | quote }},

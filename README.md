@@ -41,6 +41,11 @@ prefix are excluded from installation and left untouched on the host rather than
 purged. Custom script installers are skipped, but their existing installations
 cannot be automatically removed because they have no uninstall instruction.
 
+A composing repository that owns its own chezmoi config should also set the
+top-level `umask = 0o022`, as `.chezmoi.toml.tmpl` does. Otherwise chezmoi
+resets managed directories such as `~/.local/bin` to group-writable under
+Ubuntu's default umask (0002), which installers like Hex refuse.
+
 `blocked_prefixes` remains accepted for older configuration during migration.
 Its entries are combined with `packagePolicy.deniedPrefixes`, so either field
 can deny a package. New configuration must use `packagePolicy.deniedPrefixes`.

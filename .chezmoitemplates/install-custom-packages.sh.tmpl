@@ -10,6 +10,11 @@
 {{- end -}}
 {{- if not (kindIs "slice" $deniedPrefixes) }}{{ fail "custom installers: denied prefixes must be a list" }}{{ end -}}
 {{ template "validate-custom-installers.tmpl" $installers }}
+# Installers such as Hex refuse a group- or world-writable ~/.local/bin.
+umask 022
+if [[ -d "$HOME/.local/bin" ]]; then
+  chmod go-w "$HOME/.local/bin"
+fi
 {{- range $installer := $installers }}
 {{- $name := get $installer "name" -}}
 {{- $executable := get $installer "executable" -}}
