@@ -167,6 +167,16 @@ packages:
         custom:
           executable: "hex"
           install: |-
+            # Hex refuses group- or world-writable target directories; the shared
+            # installer preamble already covers ~/.local/bin.
+            for hex_dir in \
+              "${XDG_DATA_HOME:-$HOME/.local/share}/applications" \
+              "${XDG_CONFIG_HOME:-$HOME/.config}/autostart" \
+              "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; do
+              if [[ -d "$hex_dir" ]]; then
+                chmod go-w "$hex_dir"
+              fi
+            done
             curl -fsSL https://anoma.ly/hex/install-linux.sh | sh
         order: 90
   hunk:
