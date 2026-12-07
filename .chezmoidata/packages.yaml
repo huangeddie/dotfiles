@@ -393,6 +393,12 @@ packages:
     install:
       darwin:
         brew: "universal-ctags"
+  unzip:
+    role: base
+    install:
+      linux:
+        # Required by the Bun custom installer.
+        apt: ["unzip"]
   uv:
     role: base
     install:
