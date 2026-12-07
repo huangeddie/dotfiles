@@ -192,3 +192,29 @@ if ! grep -Fq 'echo allowed' "$legacy_map_script"; then
   echo "custom installer map denial union suppressed an allowed installer" >&2
   exit 1
 fi
+
+# Installers such as Hex refuse a group- or world-writable ~/.local/bin, and
+# Ubuntu's default umask (0002) creates one. Custom installers must run with
+# umask 022 against a ~/.local/bin without group/world write permission.
+permissions_template="$test_root/permissions.tmpl"
+cat >"$permissions_template" <<'TMPL'
+#!/usr/bin/env bash
+set -euo pipefail
+{{ template "install-custom-packages.sh.tmpl" (list
+  (dict "name" "probe" "executable" "chezmoi-test-permissions-probe" "install" "umask >>\"$INSTALL_LOG\"\npython3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' \"$HOME/.local/bin\" >>\"$INSTALL_LOG\"")
+) }}
+TMPL
+permissions_script="$test_root/permissions.sh"
+chezmoi --config "$empty_config" --source "$source_dir" execute-template \
+  -f "$permissions_template" >"$permissions_script"
+bash -n "$permissions_script"
+permissions_home="$test_root/permissions-home"
+mkdir -p "$permissions_home/.local/bin"
+chmod 777 "$permissions_home/.local/bin"
+permissions_log="$test_root/permissions.log"
+(umask 0002 && HOME="$permissions_home" INSTALL_LOG="$permissions_log" bash "$permissions_script")
+if [[ "$(cat "$permissions_log")" != $'0022\n0o755' ]]; then
+  echo "custom installers did not run with umask 022 and a 755 ~/.local/bin:" >&2
+  cat "$permissions_log" >&2
+  exit 1
+fi
