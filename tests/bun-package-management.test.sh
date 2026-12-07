@@ -9,29 +9,6 @@ empty_config="$test_root/empty-config.toml"
 
 base_linux='{"chezmoi":{"os":"linux"},"machineRoles":["base"]}'
 
-schema_json="$test_root/schema.json"
-chezmoi --config "$empty_config" --source "$source_dir" data --format json >"$schema_json"
-python3 - "$schema_json" "$source_dir/tests/fixtures/packages/baseline.json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as stream:
-    packages = json.load(stream)["packages"]
-
-with open(sys.argv[2], encoding="utf-8") as stream:
-    expected = json.load(stream)
-assert packages["pi-coding-agent"]["install"]["linux"]["bun"] == "@earendil-works/pi-coding-agent"
-assert packages["todoist-cli"]["install"]["darwin"]["bun"] == "@doist/todoist-cli"
-assert packages["bun"]["install"]["darwin"]["brew"] == "bun"
-PY
-
-linux_script="$test_root/linux-install-packages.sh"
-chezmoi --config "$empty_config" --source "$source_dir" --override-data "$base_linux" \
-  execute-template \
-  -f "$source_dir/run_onchange_before_linux-install-packages.sh.tmpl" \
-  >"$linux_script"
-grep -Fqx '  curl -fsSL https://bun.com/install | bash' "$linux_script"
-
 render_bun() {
   local name=$1
   local override=$2

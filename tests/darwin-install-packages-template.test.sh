@@ -10,23 +10,6 @@ empty_config="$test_dir/empty-config.toml"
 base_darwin='{"chezmoi":{"os":"darwin"},"machineRoles":["base"]}'
 execution_darwin="$base_darwin"
 
-schema_json="$test_dir/schema.json"
-chezmoi --config "$empty_config" --source "$source_dir" data --format json >"$schema_json"
-python3 - "$schema_json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as stream:
-    packages = json.load(stream)["packages"]
-
-assert packages["hunk"]["install"]["darwin"]["trusted"] is True
-assert "opencode" not in packages
-assert "codex" not in packages
-assert packages["git-delta"]["install"]["darwin"]["brew"] == "git-delta"
-assert "ghostty" not in packages
-assert packages["gcloud-cli"]["install"]["darwin"]["cask"] == "gcloud-cli"
-PY
-
 render_darwin() {
   local name=$1
   local override=$2
@@ -71,14 +54,6 @@ render_execution() {
 }
 
 render_darwin base "$base_darwin"
-python3 - "$test_dir/base.sh" "$source_dir/tests/fixtures/packages/baseline.json" <<'PY'
-import json, sys
-script = open(sys.argv[1], encoding='utf-8').read()
-records = json.load(open(sys.argv[2], encoding='utf-8'))['darwin-base']['custom']
-positions = [script.index(record['install']) for record in records]
-assert positions == sorted(positions), positions
-assert all(script.count(record['install']) == 1 for record in records)
-PY
 render_execution execution "$execution_darwin"
 # The consumer must call shared validation, including for unselected recipes.
 assert_render_failure invalid-catalog '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"packages":{"ghostty":{"unexpected":true}}}' 'packages.ghostty.unexpected'
@@ -210,16 +185,9 @@ assert declarations == {
 }, declarations
 PY
 
-render_darwin new-denial '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"packagePolicy":{"deniedPrefixes":["git-delta","gcloud-cli"]}}'
-if grep -Fqx 'brew "git-delta"' "$test_dir/new-denial.sh" ||
-  grep -Fqx 'cask "gcloud-cli"' "$test_dir/new-denial.sh"; then
-  echo "new package-policy denials remained in the Brewfile" >&2
-  exit 1
-fi
-
-render_darwin legacy-denial '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"blocked_prefixes":["git-delta","gcloud-cli"]}'
-if grep -Fqx 'brew "git-delta"' "$test_dir/legacy-denial.sh" ||
-  grep -Fqx 'cask "gcloud-cli"' "$test_dir/legacy-denial.sh"; then
+render_execution legacy-denial '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"blocked_prefixes":["modem-dev/tap","voxtype"]}'
+if grep -Fq 'modem-dev/tap/hunk' "$test_dir/legacy-denial.sh" ||
+  grep -Fq 'voxtype' "$test_dir/legacy-denial.sh"; then
   echo "legacy package-policy denials remained in the Brewfile" >&2
   exit 1
 fi

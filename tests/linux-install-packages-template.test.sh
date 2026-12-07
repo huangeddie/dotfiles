@@ -11,19 +11,6 @@ base_linux='{"chezmoi":{"os":"linux"},"machineRoles":["base"]}'
 execution_linux='{"chezmoi":{"os":"linux"},"machineRoles":["base"]}'
 gaming_linux='{"chezmoi":{"os":"linux"},"machineRoles":["base","gaming"]}'
 
-schema_json="$test_dir/schema.json"
-chezmoi --config "$empty_config" --source "$source_dir" data --format json >"$schema_json"
-python3 - "$schema_json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as stream:
-    packages = json.load(stream)["packages"]
-
-assert packages["steam"]["install"]["linux"]["apt"] == ["steam-installer", "steam-devices"]
-assert packages["nvtop"]["install"]["linux"]["apt"] == ["nvtop"]
-PY
-
 render_linux() {
   local name=$1
   local override=$2
@@ -58,49 +45,7 @@ assert sorted(array("apt_remove_packages")) == sorted(json.loads(expected_remove
 PY
 }
 
-base_install=$(python3 - "$source_dir/tests/fixtures/packages/baseline.json" <<'PY'
-import json, sys
-print(json.dumps(json.load(open(sys.argv[1]))["linux-base"]["apt"]["install"]))
-PY
-)
-gaming_install=$(python3 - "$source_dir/tests/fixtures/packages/baseline.json" <<'PY'
-import json, sys
-print(json.dumps(json.load(open(sys.argv[1]))["linux-gaming"]["apt"]["install"]))
-PY
-)
-gaming_remove=$(python3 - "$source_dir/tests/fixtures/packages/baseline.json" <<'PYJSON'
-import json,sys
-print(json.dumps(json.load(open(sys.argv[1]))['linux-gaming']['apt']['remove']))
-PYJSON
-)
-steam_purge=$(python3 - "$source_dir/tests/fixtures/packages/baseline.json" <<'PYJSON'
-import json,sys
-print(json.dumps(json.load(open(sys.argv[1]))['linux-base']['apt']['remove']))
-PYJSON
-)
-
 render_linux base "$base_linux"
-assert_arrays "$test_dir/base.sh" "$base_install" "$steam_purge"
-
-render_linux gaming "$gaming_linux"
-assert_arrays "$test_dir/gaming.sh" "$gaming_install" "$gaming_remove"
-
-render_linux new-denial '{"chezmoi":{"os":"linux"},"machineRoles":["base","gaming"],"packagePolicy":{"deniedPrefixes":["steam"]}}'
-assert_arrays "$test_dir/new-denial.sh" "$base_install" "$gaming_remove"
-
-render_linux legacy-denial '{"chezmoi":{"os":"linux"},"machineRoles":["base","gaming"],"blocked_prefixes":["steam"]}'
-assert_arrays "$test_dir/legacy-denial.sh" "$base_install" "$gaming_remove"
-
-render_linux combined-denial '{"chezmoi":{"os":"linux"},"machineRoles":["base","gaming"],"packagePolicy":{"deniedPrefixes":["steam-installer"]},"blocked_prefixes":["steam-devices"]}'
-assert_arrays "$test_dir/combined-denial.sh" "$base_install" "$gaming_remove"
-
-base_denied_install=$(python3 - "$source_dir/tests/fixtures/packages/baseline.json" <<'PY'
-import json, sys
-print(json.dumps([name for name in json.load(open(sys.argv[1]))["linux-base"]["apt"]["install"] if name not in ("nodejs", "neovim")]))
-PY
-)
-render_linux active-role-denial '{"chezmoi":{"os":"linux"},"machineRoles":["base"],"packagePolicy":{"deniedPrefixes":["nodejs","neovim"]}}'
-assert_arrays "$test_dir/active-role-denial.sh" "$base_denied_install" "$steam_purge"
 
 assert_render_failure() {
   local name=$1
@@ -118,6 +63,38 @@ assert_render_failure() {
 }
 
 assert_render_failure shared-catalog-validation '{"chezmoi":{"os":"linux"},"machineRoles":["base"],"packages":{"steam":{"unexpected":true}}}' 'packages.steam.unexpected'
+
+synthetic_source="$test_dir/synthetic-source"
+mkdir -p "$synthetic_source"
+cp -R "$source_dir/.chezmoitemplates" "$source_dir/.chezmoidata" "$synthetic_source/"
+cp "$source_dir/run_onchange_before_linux-install-packages.sh.tmpl" "$synthetic_source/"
+cat >"$synthetic_source/.chezmoidata/packages.yaml" <<'JSON'
+{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","gaming"],"darwin":["base"]}},"packages":{"editor":{"role":"base","install":{"linux":{"apt":["neovim"]}}},"node":{"role":"base","install":{"linux":{"apt":["nodejs"]}}},"steam":{"role":"gaming","install":{"linux":{"apt":["steam-installer","steam-devices"]}}}},"packageRemovals":{"linux":{"apt":["obsolete-pkg"]}}}
+JSON
+render_synthetic() {
+  local name=$1 override=$2
+  chezmoi --config "$empty_config" --source "$synthetic_source" --override-data "$override" \
+    execute-template -f "$synthetic_source/run_onchange_before_linux-install-packages.sh.tmpl" >"$test_dir/$name.sh"
+  bash -n "$test_dir/$name.sh"
+}
+
+render_synthetic syn-base "$base_linux"
+assert_arrays "$test_dir/syn-base.sh" '["neovim","nodejs"]' '["obsolete-pkg","steam-devices","steam-installer"]'
+
+render_synthetic syn-gaming "$gaming_linux"
+assert_arrays "$test_dir/syn-gaming.sh" '["neovim","nodejs","steam-devices","steam-installer"]' '["obsolete-pkg"]'
+
+render_synthetic syn-new-denial '{"chezmoi":{"os":"linux"},"machineRoles":["base","gaming"],"packagePolicy":{"deniedPrefixes":["steam"]}}'
+assert_arrays "$test_dir/syn-new-denial.sh" '["neovim","nodejs"]' '["obsolete-pkg"]'
+
+render_synthetic syn-legacy-denial '{"chezmoi":{"os":"linux"},"machineRoles":["base","gaming"],"blocked_prefixes":["steam"]}'
+assert_arrays "$test_dir/syn-legacy-denial.sh" '["neovim","nodejs"]' '["obsolete-pkg"]'
+
+render_synthetic syn-combined-denial '{"chezmoi":{"os":"linux"},"machineRoles":["base","gaming"],"packagePolicy":{"deniedPrefixes":["steam-installer"]},"blocked_prefixes":["steam-devices"]}'
+assert_arrays "$test_dir/syn-combined-denial.sh" '["neovim","nodejs"]' '["obsolete-pkg"]'
+
+render_synthetic syn-active-role-denial '{"chezmoi":{"os":"linux"},"machineRoles":["base"],"packagePolicy":{"deniedPrefixes":["nodejs"]}}'
+assert_arrays "$test_dir/syn-active-role-denial.sh" '["neovim"]' '["obsolete-pkg","steam-devices","steam-installer"]'
 
 execution_source="$test_dir/execution-source"
 mkdir -p "$execution_source"
