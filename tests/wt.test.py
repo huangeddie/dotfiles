@@ -1,4 +1,6 @@
 """Unit tests: Git, filesystem, and temporary names are replaced by a stateful fake."""
+from contextlib import redirect_stderr
+import io
 import json
 import runpy
 import unittest
@@ -10,6 +12,7 @@ Worktrees, Checkout = script["Worktrees"], script["Checkout"]
 
 class Repository:
     def __init__(self):
+        self.anchor = "/project"
         self.current = "trunk"
         self.branches = {"trunk", "release"}
         self.checkouts = [Checkout("/project", "trunk")]
@@ -812,6 +815,39 @@ class CdCompletionTest(unittest.TestCase):
         ])
         self.repo.missing_paths.add("/gone")
         self.assertEqual(self.wt.cd_branches(), ["trunk", "ok"])
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repository()
+        self.repo.create("topic", "trunk")
+        self.repo.current = "topic"
+        self.repo.events.clear()
+
+    def run_cli(self, *argv):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            status = script["main"](list(argv), repository_factory=lambda: self.repo)
+        return status, stderr.getvalue()
+
+    def test_rm_alias_removes_merged_branch(self):
+        self.repo.ancestors.add(("topic", "trunk"))
+        status, stderr = self.run_cli("rm", "topic")
+        self.assertEqual(status, 0)
+        self.assertEqual(self.repo.events, [("delete", "topic", "/tmp/wt-fixed/repo", False)])
+        self.assertIn("/project", stderr)
+
+    def test_rm_alias_defaults_to_current_branch(self):
+        self.repo.ancestors.add(("topic", "trunk"))
+        status, _ = self.run_cli("rm")
+        self.assertEqual(status, 0)
+        self.assertEqual(self.repo.events, [("delete", "topic", "/tmp/wt-fixed/repo", False)])
+
+    def test_rm_alias_accepts_force_flag(self):
+        self.repo.dirty_paths.add("/tmp/wt-fixed/repo")
+        status, _ = self.run_cli("rm", "topic", "--force")
+        self.assertEqual(status, 0)
+        self.assertEqual(self.repo.events, [("delete", "topic", "/tmp/wt-fixed/repo", True)])
 
 
 if __name__ == "__main__":

@@ -91,7 +91,8 @@ def verify_stable_private_cache_root(root):
     assert cache.is_dir() and not first.exists()
     second = Path(wt(repo, "new", "second"))
     assert second.parent == cache and first != second
-    wt(repo, "remove", "second")
+    wt(repo, "rm", "second")
+    assert cache.is_dir() and not second.exists()
     for branch in ("repo", "wt"):
         path = Path(wt(repo, "new", branch))
         assert path == cache / branch
@@ -225,6 +226,10 @@ def verify_force_and_dirty_protection(root):
     git(repo, "worktree", "unlock", str(path))
     wt(repo, "remove", "topic", "--force")
     assert not path.exists()
+    alias_path = Path(wt(repo, "new", "topic-rm"))
+    (alias_path / "untracked").write_text("discard via rm\n")
+    wt(repo, "rm", "topic-rm", "--force")
+    assert not alias_path.exists()
     wt(repo, "remove", "trunk", "--force", ok=False)
     assert repo.exists()
 

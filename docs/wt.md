@@ -11,7 +11,7 @@ wt new feature                  # create from current branch and enter the sandb
 wt new "Foo Bar"                 # branch foo-bar, tab/window title Foo Bar
 wt new another --base release    # explicitly select a local base branch
 wt merge                         # merge current sandbox into its recorded base, then clean up
-wt remove                        # clean up only if merged into the recorded base
+wt remove                        # clean up only if merged into the recorded base (alias: rm)
 wt remove --force                # discard unmerged commits and uncommitted files
 wt clear                         # remove all merged, clean managed sandboxes in this repository
 wt clear --force                 # discard all this repository's managed sandboxes
@@ -87,7 +87,7 @@ wt merge feature
   checkouts to be clean, with no merge/rebase/cherry-pick/bisect in progress.
   It uses `git merge --no-ff` with a Conventional Commit message. If already
   merged, Git does not create an extra commit. Cleanup happens only on success.
-- Normal removal requires the branch tip to be an ancestor of the recorded
+- Normal removal (`remove`, alias `rm`) requires the branch tip to be an ancestor of the recorded
   base, plus a clean worktree. Tracked changes and untracked files are protected.
   **Ignored files (such as build outputs) are disposable and removed**, matching
   normal Git worktree removal behavior.
