@@ -54,7 +54,9 @@ can deny a package. New configuration must use `packagePolicy.deniedPrefixes`.
 
 When a Linux apt package is retired from this repository, move it to the durable
 tombstone list, `packageRemovals.linux.apt`, rather than simply deleting it from
-the package list. Tombstones tell the next apply to purge the retired package.
+the package list. Tombstones tell the next apply to mark installed retired
+packages automatic so `apt-get autoremove --purge` removes them when nothing
+else depends on them, and to purge residual `config-files` entries.
 Disabling a role is different: it removes only the packages managed exclusively
 by that inactive role and does not create a tombstone.
 

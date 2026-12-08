@@ -54,11 +54,11 @@ is_installed() {
   [[ "$state" == "installed" ]]
 }
 
-is_purgeable() {
+is_config_files() {
   local raw_state want error state
   raw_state=$(query_dpkg_state "$1") || return 1
   read -r want error state <<<"$raw_state"
-  [[ "$state" == "installed" || "$state" == "config-files" ]]
+  [[ "$state" == "config-files" ]]
 }
 
 simulate_apt() {
@@ -127,6 +127,7 @@ sync_apt_packages() {
   local -a missing_packages=()
   local -a available_packages=()
   local -a installed_desired_packages=()
+  local -a auto_remove_packages=()
   local -a purge_packages=()
 
   validate_package_sets
@@ -170,17 +171,24 @@ sync_apt_packages() {
   fi
 
   for package in "${apt_remove_packages[@]}"; do
-    if is_purgeable "$package"; then
+    if is_installed "$package"; then
+      auto_remove_packages+=("$package")
+    elif is_config_files "$package"; then
       purge_packages+=("$package")
     fi
   done
 
+  if (( ${#auto_remove_packages[@]} > 0 )); then
+    echo "==> Marking retired apt packages automatic: ${auto_remove_packages[*]}"
+    sudo apt-mark auto "${auto_remove_packages[@]}"
+  fi
+
   if (( ${#purge_packages[@]} > 0 )); then
-    echo "==> Simulating apt package purge: ${purge_packages[*]}"
+    echo "==> Simulating apt residual config purge: ${purge_packages[*]}"
     simulate_apt apt_purge_plan "purge" purge -- "${purge_packages[@]}"
     assert_safe_removal_plan "purge" "$apt_purge_plan" "${apt_remove_packages[@]}"
 
-    echo "==> Purging apt packages: ${purge_packages[*]}"
+    echo "==> Purging apt residual configs: ${purge_packages[*]}"
     sudo apt-get purge -y -- "${purge_packages[@]}"
   fi
 

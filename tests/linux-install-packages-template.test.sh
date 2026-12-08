@@ -149,7 +149,11 @@ if [[ ${1-} == --simulate ]]; then
   case ${2-} in
     install) printf '0 to remove\n' ;;
     purge)
-      printf 'Remv steam-installer [1.0]\nPurg steam-devices [1.0]\n2 to remove\n'
+      if [[ " $* " == *" steam-installer "* ]]; then
+        printf 'Purg desktop-meta [1.0]\nPurg steam-installer [1.0]\n2 to remove\n'
+      else
+        printf 'Purg steam-devices [1.0]\n1 to remove\n'
+      fi
       ;;
   esac
 elif [[ ${1-} == install ]]; then
@@ -191,9 +195,10 @@ expected = [
     'apt-get --simulate install -- neovim',
     'sudo apt-get install -y -- neovim', 'apt-get install -y -- neovim',
     'sudo apt-mark manual neovim', 'apt-mark manual neovim',
-    'apt-get --simulate purge -- steam-installer steam-devices',
-    'sudo apt-get purge -y -- steam-installer steam-devices',
-    'apt-get purge -y -- steam-installer steam-devices',
+    'sudo apt-mark auto steam-installer', 'apt-mark auto steam-installer',
+    'apt-get --simulate purge -- steam-devices',
+    'sudo apt-get purge -y -- steam-devices',
+    'apt-get purge -y -- steam-devices',
     'sudo apt-get autoremove --purge -y', 'apt-get autoremove --purge -y',
 ]
 assert actual == expected, (actual, expected)
