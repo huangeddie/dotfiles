@@ -84,7 +84,6 @@ a CLI. Most common agent harnesses are
 - Antigravity
 - Claude Code
 - Jetski
-- Pi
 
 When the agent exits, the tab drops into a login shell instead of closing.
 
