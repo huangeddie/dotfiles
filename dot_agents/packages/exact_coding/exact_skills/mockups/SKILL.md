@@ -1,8 +1,6 @@
 ---
-name: multi-media-report
-description:
-  Provide your report as a web page on the UI server using any form of media at
-  your discretion.
+name: mockups
+description: Create UI mockups on the UI server.
 disable-model-invocation: true
 ---
 
