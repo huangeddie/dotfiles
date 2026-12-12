@@ -80,6 +80,13 @@ packages:
     install:
       darwin:
         brew: "cloudflared"
+  codexbar:
+    role: base
+    install:
+      darwin:
+        cask: "codexbar"
+        tap: "steipete/tap"
+        trusted: true
   curl:
     role: base
     install:
