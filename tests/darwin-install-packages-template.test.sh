@@ -41,7 +41,7 @@ mkdir -p "$execution_source"
 cp -R "$source_dir/.chezmoitemplates" "$source_dir/.chezmoidata" "$execution_source/"
 cp "$source_dir/run_onchange_before_darwin-install-packages.sh.tmpl" "$execution_source/"
 cat >"$execution_source/.chezmoidata/packages.yaml" <<'JSON'
-{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","gaming"],"darwin":["base"]}},"packages":{"hunk":{"role":"base","install":{"darwin":{"brew":"modem-dev/tap/hunk","trusted":true}}},"example-tool":{"role":"base","install":{"darwin":{"brew":"example/tap/tool","trusted":true}}},"ghostty":{"role":"base","install":{"darwin":{"cask":"ghostty"}}},"example-cask":{"role":"base","install":{"darwin":{"cask":"example-cask","tap":"example/example-cask","trusted":true}}}},"packageRemovals":{"linux":{"apt":[]}}}
+{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","personal","gaming"],"darwin":["base","personal"]}},"packages":{"hunk":{"role":"base","install":{"darwin":{"brew":"modem-dev/tap/hunk","trusted":true}}},"example-tool":{"role":"base","install":{"darwin":{"brew":"example/tap/tool","trusted":true}}},"ghostty":{"role":"base","install":{"darwin":{"cask":"ghostty"}}},"example-cask":{"role":"base","install":{"darwin":{"cask":"example-cask","tap":"example/example-cask","trusted":true}}}},"packageRemovals":{"linux":{"apt":[]}}}
 JSON
 render_execution() {
   local name=$1 override=$2

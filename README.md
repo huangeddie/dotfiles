@@ -7,18 +7,30 @@ Avoid and proactively delete tautological tests.
 
 ## Machine roles
 
-Every machine must select `base`. Linux machines may also select `gaming`.
-Selecting `gaming` on macOS/Darwin fails validation.
+Every machine MUST select `base`. Both macOS and Linux MAY opt into
+`personal`. Linux machines MAY independently select `gaming` for Steam.
 
-| Machine                               | `machineRoles`       |
-| ------------------------------------- | -------------------- |
-| Ubuntu web host                       | `["base"]`           |
-| Ubuntu development and gaming machine | `["base", "gaming"]` |
-| macOS machine                         | `["base"]`           |
+| Machine                       | `machineRoles`                    |
+| ----------------------------- | --------------------------------- |
+| Work Mac or Ubuntu web host   | `["base"]`                        |
+| Personal Mac or Linux desktop | `["base", "personal"]`            |
+| Personal Linux gaming desktop | `["base", "personal", "gaming"]`  |
 
-New direct installations ask about gaming during `chezmoi init`. To change an
-existing machine, run `chezmoi edit-config`, then inspect `chezmoi diff` before
-running `chezmoi apply`. Removing `gaming` purges the managed Steam packages.
+Fresh direct installations ask about personal packages during `chezmoi init`
+and gaming on Linux. Explicit role selections are preserved without prompting.
+
+**Existing personal machines:** before the next apply, run `chezmoi edit-config`
+and add `"personal"` to `[data].machineRoles` to keep the previous package set.
+Inspect `chezmoi diff` before running `chezmoi apply`. Without `personal`:
+
+- Homebrew cleanup removes Cloudflared, CodexBar, Hex, mise, sccache, XcodeGen
+  and Zig on macOS, unless retained as dependencies.
+- Bun global cleanup removes Pi and Todoist CLI on both platforms.
+- Custom installers skip Claude Code on macOS and Hex on Linux without
+  uninstalling existing copies.
+
+Removing `gaming` purges the managed Steam packages. Package denials still
+apply to every selected role.
 
 ## Package policy
 
@@ -78,7 +90,7 @@ packages:
     install:
       linux: { apt: [steam-installer, steam-devices] }
   claude-code:
-    role: base
+    role: personal
     install:
       darwin:
         order: 20

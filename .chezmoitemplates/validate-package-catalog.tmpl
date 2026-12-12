@@ -3,6 +3,8 @@
 {{- if not (kindIs "map" $packages) -}}{{ fail "packages must be a map" }}{{- end -}}
 {{- $removals := get $root "packageRemovals" -}}
 {{- if not (kindIs "map" $removals) -}}{{ fail "packageRemovals must be a map" }}{{- end -}}
+{{- $platforms := $root.machineRolePolicy.platforms -}}
+{{- $roles := concat $platforms.darwin $platforms.linux | uniq -}}
 {{- $owners := dict -}}
 {{- range $id := keys $packages | sortAlpha -}}
   {{- $path := printf "packages.%s" $id -}}
@@ -13,14 +15,14 @@
     {{- if not (has $key (list "role" "install")) -}}{{ fail (printf "%s.%s is unknown" $path $key) }}{{- end -}}
   {{- end -}}
   {{- $role := get $entry "role" -}}
-  {{- if or (not (kindIs "string" $role)) (not (has $role (list "base" "gaming"))) -}}{{ fail (printf "%s.role must be base or gaming" $path) }}{{- end -}}
+  {{- if or (not (kindIs "string" $role)) (not (has $role $roles)) -}}{{ fail (printf "%s.role must be one of %s" $path (join ", " $roles)) }}{{- end -}}
   {{- $install := get $entry "install" -}}
   {{- if not (kindIs "map" $install) -}}{{ fail (printf "%s.install must be a nonempty map" $path) }}{{- end -}}
   {{- if eq (len $install) 0 -}}{{ fail (printf "%s.install must be a nonempty map" $path) }}{{- end -}}
   {{- range $os := keys $install | sortAlpha -}}
     {{- $recipePath := printf "%s.install.%s" $path $os -}}
     {{- if not (has $os (list "linux" "darwin")) -}}{{ fail (printf "%s is an unsupported platform" $recipePath) }}{{- end -}}
-    {{- if and (eq $role "gaming") (eq $os "darwin") -}}{{ fail (printf "%s cannot use gaming on darwin" $recipePath) }}{{- end -}}
+    {{- if not (has $role (index $platforms $os)) -}}{{ fail (printf "%s cannot use %s on %s" $recipePath $role $os) }}{{- end -}}
     {{- $recipe := index $install $os -}}
     {{- if not (kindIs "map" $recipe) -}}{{ fail (printf "%s must be a map" $recipePath) }}{{- end -}}
     {{- $installer := "" -}}

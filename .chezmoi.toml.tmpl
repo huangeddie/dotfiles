@@ -3,6 +3,9 @@
   {{- $roles = get . "machineRoles" -}}
 {{- else -}}
   {{- $roles = list "base" -}}
+  {{- if promptBool "Install personal packages" -}}
+    {{- $roles = append $roles "personal" -}}
+  {{- end -}}
   {{- if eq .chezmoi.os "linux" -}}
     {{- if promptBool "Install gaming packages" -}}
       {{- $roles = append $roles "gaming" -}}

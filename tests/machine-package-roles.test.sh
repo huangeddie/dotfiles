@@ -33,7 +33,7 @@ assert_direct_init_failure() {
   local override=$2
   local diagnostic=$3
   if chezmoi --config "$empty_config" --source "$source_dir" --override-data "$override" \
-    execute-template --init -f "$source_dir/.chezmoi.toml.tmpl" \
+    execute-template --init --promptBool 'Install personal packages=false' -f "$source_dir/.chezmoi.toml.tmpl" \
     >"$test_root/$case_name.out" 2>"$test_root/$case_name.err"; then
     echo "direct init accepted invalid machine package data: $case_name" >&2
     exit 1
@@ -47,6 +47,9 @@ render_validator linux-gaming \
   '{"chezmoi":{"os":"linux"},"machineRoles":["base","gaming"]}' >/dev/null
 render_validator darwin-base \
   '{"chezmoi":{"os":"darwin"},"machineRoles":["base"]}' >/dev/null
+
+render_validator darwin-personal \
+  '{"chezmoi":{"os":"darwin"},"machineRoles":["base","personal"]}' >/dev/null
 
 assert_validation_failure missing-roles \
   '{"chezmoi":{"os":"linux"}}' \
@@ -86,16 +89,16 @@ assert_validation_failure malformed-required-role-policy \
   'machineRolePolicy.required must be a list'
 assert_validation_failure darwin-gaming-policy \
   '{"chezmoi":{"os":"darwin"},"machineRoles":["base"],"machineRolePolicy":{"platforms":{"darwin":["base","gaming"]}}}' \
-  'machineRolePolicy.platforms.darwin must exactly equal ["base"]'
+  'machineRolePolicy.platforms.darwin must exactly equal ["base", "personal"]'
 assert_validation_failure linux-gaming-removed-policy \
-  '{"chezmoi":{"os":"linux"},"machineRoles":["base"],"machineRolePolicy":{"platforms":{"linux":["base"]}}}' \
-  'machineRolePolicy.platforms.linux must exactly equal ["base", "gaming"]'
+  '{"chezmoi":{"os":"linux"},"machineRoles":["base"],"machineRolePolicy":{"platforms":{"linux":["base","personal"]}}}' \
+  'machineRolePolicy.platforms.linux must exactly equal ["base", "personal", "gaming"]'
 assert_validation_failure linux-extra-role-policy \
-  '{"chezmoi":{"os":"linux"},"machineRoles":["base"],"machineRolePolicy":{"platforms":{"linux":["base","gaming","work"]}}}' \
-  'machineRolePolicy.platforms.linux must exactly equal ["base", "gaming"]'
+  '{"chezmoi":{"os":"linux"},"machineRoles":["base"],"machineRolePolicy":{"platforms":{"linux":["base","personal","gaming","work"]}}}' \
+  'machineRolePolicy.platforms.linux must exactly equal ["base", "personal", "gaming"]'
 assert_validation_failure malformed-linux-role-policy \
   '{"chezmoi":{"os":"linux"},"machineRoles":["base"],"machineRolePolicy":{"platforms":{"linux":"base"}}}' \
-  'machineRolePolicy.platforms.linux must exactly equal ["base", "gaming"]'
+  'machineRolePolicy.platforms.linux must exactly equal ["base", "personal", "gaming"]'
 assert_validation_failure extra-platform-policy \
   '{"chezmoi":{"os":"linux"},"machineRoles":["base"],"machineRolePolicy":{"platforms":{"windows":["base"]}}}' \
   'machineRolePolicy.platforms must contain exactly linux and darwin'
@@ -133,22 +136,25 @@ assert_validation_failure non-string-legacy-prefix \
   '{"machineRoles":["base"],"blocked_prefixes":[42]}' \
   'blocked_prefixes[0] must be a non-empty string'
 
-chezmoi --config "$empty_config" --source "$source_dir" \
-  --override-data '{"chezmoi":{"os":"linux"}}' \
-  execute-template --init \
-  --promptBool 'Install gaming packages=true' \
-  -f "$source_dir/.chezmoi.toml.tmpl" >"$test_root/linux-gaming.toml"
+render_fresh_init() {
+  local name=$1 os=$2 personal=$3
+  shift 3
+  chezmoi --config "$empty_config" --source "$source_dir" \
+    --override-data "{\"chezmoi\":{\"os\":\"$os\"}}" execute-template --init \
+    --promptBool "Install personal packages=$personal" "$@" \
+    -f "$source_dir/.chezmoi.toml.tmpl" >"$test_root/$name.toml"
+}
+
+render_fresh_init darwin-base darwin false
+render_fresh_init darwin-personal darwin true
+render_fresh_init linux-base linux false --promptBool 'Install gaming packages=false'
+render_fresh_init linux-personal linux true --promptBool 'Install gaming packages=false'
+render_fresh_init linux-gaming linux false --promptBool 'Install gaming packages=true'
+render_fresh_init linux-both linux true --promptBool 'Install gaming packages=true'
 
 chezmoi --config "$empty_config" --source "$source_dir" \
-  --override-data '{"chezmoi":{"os":"linux"}}' \
-  execute-template --init \
-  --promptBool 'Install gaming packages=false' \
-  -f "$source_dir/.chezmoi.toml.tmpl" >"$test_root/linux-base.toml"
-
-chezmoi --config "$empty_config" --source "$source_dir" \
-  --override-data '{"chezmoi":{"os":"darwin"}}' \
-  execute-template --init \
-  -f "$source_dir/.chezmoi.toml.tmpl" >"$test_root/darwin-base.toml"
+  --override-data '{"chezmoi":{"os":"darwin"},"machineRoles":["base"]}' \
+  execute-template --init -f "$source_dir/.chezmoi.toml.tmpl" >"$test_root/existing-base.toml"
 
 chezmoi --config "$empty_config" --source "$source_dir" \
   --override-data '{"chezmoi":{"os":"linux"},"machineRoles":["base","gaming"],"packagePolicy":{"deniedPrefixes":["steam","codex"]},"blocked_prefixes":["steam","tailscale"]}' \
@@ -168,8 +174,8 @@ assert_direct_init_failure direct-init-empty-required-policy \
   '{"chezmoi":{"os":"linux"},"machineRolePolicy":{"required":[]}}' \
   'machineRolePolicy.required must exactly equal ["base"]'
 assert_direct_init_failure direct-init-darwin-gaming-policy \
-  '{"chezmoi":{"os":"darwin"},"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","gaming"],"darwin":["base","gaming"]}}}' \
-  'machineRolePolicy.platforms.darwin must exactly equal ["base"]'
+  '{"chezmoi":{"os":"darwin"},"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","personal","gaming"],"darwin":["base","personal","gaming"]}}}' \
+  'machineRolePolicy.platforms.darwin must exactly equal ["base", "personal"]'
 
 python3 - "$test_root" <<'PY'
 import sys
@@ -177,21 +183,23 @@ import tomllib
 from pathlib import Path
 
 root = Path(sys.argv[1])
-with (root / "linux-gaming.toml").open("rb") as stream:
-    linux_gaming = tomllib.load(stream)
-with (root / "linux-base.toml").open("rb") as stream:
-    linux_base = tomllib.load(stream)
-with (root / "darwin-base.toml").open("rb") as stream:
-    darwin_base = tomllib.load(stream)
-with (root / "existing-data.toml").open("rb") as stream:
-    existing_data = tomllib.load(stream)
+def config(name):
+    return tomllib.loads((root / f"{name}.toml").read_text())
 
-assert linux_gaming["data"]["machineRoles"] == ["base", "gaming"]
-assert linux_base["data"]["machineRoles"] == ["base"]
-assert darwin_base["data"]["machineRoles"] == ["base"]
-for config in (linux_gaming, linux_base, darwin_base):
-    assert config["data"]["packagePolicy"]["deniedPrefixes"] == []
+for name, roles in {
+    "darwin-base": ["base"],
+    "darwin-personal": ["base", "personal"],
+    "linux-base": ["base"],
+    "linux-personal": ["base", "personal"],
+    "linux-gaming": ["base", "gaming"],
+    "linux-both": ["base", "personal", "gaming"],
+    "existing-base": ["base"],
+}.items():
+    data = config(name)["data"]
+    assert data["machineRoles"] == roles, (name, data)
+    assert data["packagePolicy"]["deniedPrefixes"] == []
 
+existing_data = config("existing-data")
 assert existing_data["data"]["machineRoles"] == ["base", "gaming"]
 assert existing_data["data"]["packagePolicy"]["deniedPrefixes"] == [
     "steam",

@@ -11,6 +11,10 @@ mkdir -p "$HOME" "$XDG_CONFIG_HOME/todoist" "$tmp/bin"
 
 cat >"$tmp/bin/bun" <<'EOF'
 #!/bin/sh
+if [ "$1" = --version ]; then
+  echo '1.4.0'
+  exit 0
+fi
 printf 'bun' >>"$QA_LOG"
 printf ' <%s>' "$@" >>"$QA_LOG"
 printf '\n' >>"$QA_LOG"
@@ -49,7 +53,7 @@ grep -Fqx "bun <--no-install> <$XDG_CONFIG_HOME/todoist/create.ts> <two words> <
 # Render with controlled chezmoi data; fake Bun prevents any actual installation.
 render_and_run() {
   local policy=$1 legacy=$2
-  chezmoi --source "$repo" --override-data "{\"machineRoles\":[\"base\"],\"machineRolePolicy\":{\"required\":[\"base\"],\"platforms\":{\"linux\":[\"base\",\"gaming\"],\"darwin\":[\"base\"]}},\"packagePolicy\":{\"deniedPrefixes\":$policy},\"blocked_prefixes\":$legacy}" \
+  chezmoi --source "$repo" --override-data "{\"machineRoles\":[\"base\"],\"packagePolicy\":{\"deniedPrefixes\":$policy},\"blocked_prefixes\":$legacy}" \
     execute-template -f "$installer" >"$tmp/installer.sh"
   bash "$tmp/installer.sh"
 }

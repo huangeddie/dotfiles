@@ -68,6 +68,22 @@ success('missing optional packagePolicy', {'apt': {'install': ['fd-find'], 'remo
 success('legacy denial without packagePolicy', empty, legacy=['fd-find'], no_policy=True)
 failure('explicit malformed policy still rejected', 'packagePolicy', malformed_policy=True)
 success('Darwin-only Claude absent on Linux', empty, packages={'claude-code': {'role': 'base', 'install': {'darwin': {'custom': {'executable': 'claude', 'install': 'echo hello'}}}}})
+personal = {'tool': {'role': 'personal', 'install': {
+    'darwin': {'cask': 'tool', 'tap': 'example/tap', 'trusted': True},
+    'linux': {'bun': '@example/tool'},
+}}}
+success('inactive personal cask omits tap and trust', empty, os='darwin', packages=personal)
+expected = copy.deepcopy(empty)
+expected['homebrew'].update(casks=['tool'], taps=['example/tap'], trustedCasks=['example/tap/tool'])
+success('active personal cask trusts only its qualified name', expected, os='darwin',
+        packages=personal, roles=['base', 'personal'])
+success('gaming alone excludes personal Bun globals', empty, packages=personal, roles=['base', 'gaming'])
+expected = copy.deepcopy(empty)
+expected['bun'] = ['@example/tool']
+success('personal and gaming retain personal Bun globals', expected, packages=personal,
+        roles=['base', 'personal', 'gaming'])
+success('scoped denial overrides personal Bun selection', empty, packages=personal,
+        roles=['base', 'personal'], denied=['@example/'])
 steam = {'steam': {'role': 'gaming', 'install': {'linux': {'apt': ['steam-installer', 'steam-devices']}}}}
 expected = copy.deepcopy(empty); expected['apt']['install'] = ['steam-installer', 'steam-devices']
 success('Steam active', expected, packages=steam, roles=['base', 'gaming'])
@@ -169,7 +185,10 @@ for name, path, params in invalid:
 
 # Smoke-check that the production catalog validates and resolves cleanly on every supported OS/role combination.
 for name, os, roles in [('darwin-base', 'darwin', ['base']),
+                        ('darwin-personal', 'darwin', ['base', 'personal']),
                         ('linux-base', 'linux', ['base']),
+                        ('linux-personal', 'linux', ['base', 'personal']),
+                        ('linux-both', 'linux', ['base', 'personal', 'gaming']),
                         ('linux-gaming', 'linux', ['base', 'gaming'])]:
     wrapper = temp / 'production.tmpl'
     wrapper.write_text('''{{- $root := deepCopy . -}}{{- $_ := set $root.chezmoi "os" %s -}}{{- $_ := set $root "machineRoles" (%s | fromJson) -}}{{ includeTemplate "resolve-packages.tmpl" $root }}''' % (json.dumps(os), json.dumps(json.dumps(roles))))

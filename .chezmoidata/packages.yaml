@@ -2,8 +2,8 @@
 machineRolePolicy:
   required: [base]
   platforms:
-    linux: [base, gaming]
-    darwin: [base]
+    linux: [base, personal, gaming]
+    darwin: [base, personal]
 
 packages:
   antigravity:
@@ -67,7 +67,7 @@ packages:
       darwin:
         brew: "chezmoi"
   claude-code:
-    role: base
+    role: personal
     install:
       darwin:
         custom:
@@ -76,12 +76,12 @@ packages:
             curl -fsSL https://claude.ai/install.sh | bash
         order: 20
   cloudflared:
-    role: base
+    role: personal
     install:
       darwin:
         brew: "cloudflared"
   codexbar:
-    role: base
+    role: personal
     install:
       darwin:
         cask: "codexbar"
@@ -164,7 +164,7 @@ packages:
             curl -fsSL https://herdr.dev/install.sh | sh
         order: 30
   hex:
-    role: base
+    role: personal
     install:
       darwin:
         cask: "hex"
@@ -234,7 +234,7 @@ packages:
       darwin:
         brew: "libyaml"
   mise:
-    role: base
+    role: personal
     install:
       darwin:
         brew: "mise"
@@ -286,7 +286,7 @@ packages:
       darwin:
         brew: "openssl@3"
   pi-coding-agent:
-    role: base
+    role: personal
     install:
       darwin:
         bun: "@earendil-works/pi-coding-agent"
@@ -331,7 +331,7 @@ packages:
             go install github.com/boyter/scc/v4@latest
         order: 70
   sccache:
-    role: base
+    role: personal
     install:
       darwin:
         brew: "sccache"
@@ -382,7 +382,7 @@ packages:
             curl -fsSL https://alexpasmantier.github.io/television/install.sh | bash
         order: 10
   todoist-cli:
-    role: base
+    role: personal
     install:
       darwin:
         bun: "@doist/todoist-cli"
@@ -410,12 +410,12 @@ packages:
       darwin:
         brew: "vips"
   xcodegen:
-    role: base
+    role: personal
     install:
       darwin:
         brew: "xcodegen"
   zig:
-    role: base
+    role: personal
     install:
       darwin:
         brew: "zig"

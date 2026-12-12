@@ -45,7 +45,7 @@ mkdir -p "$execution_source"
 cp -R "$source_dir/.chezmoitemplates" "$source_dir/.chezmoidata" "$execution_source/"
 cp "$source_dir/run_onchange_after_install-bun-global-packages.sh.tmpl" "$execution_source/"
 cat >"$execution_source/.chezmoidata/packages.yaml" <<'JSON'
-{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","gaming"],"darwin":["base"]}},"packages":{"prettier":{"role":"base","install":{"linux":{"bun":"prettier"}}},"hunkdiff":{"role":"base","install":{"linux":{"bun":"hunkdiff"}}}},"packageRemovals":{"linux":{"apt":[]}}}
+{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","personal","gaming"],"darwin":["base","personal"]}},"packages":{"prettier":{"role":"base","install":{"linux":{"bun":"prettier"}}},"hunkdiff":{"role":"base","install":{"linux":{"bun":"hunkdiff"}}}},"packageRemovals":{"linux":{"apt":[]}}}
 JSON
 render_execution() {
   local name=$1 override=$2

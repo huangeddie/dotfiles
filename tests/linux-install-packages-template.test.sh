@@ -69,7 +69,7 @@ mkdir -p "$synthetic_source"
 cp -R "$source_dir/.chezmoitemplates" "$source_dir/.chezmoidata" "$synthetic_source/"
 cp "$source_dir/run_onchange_before_linux-install-packages.sh.tmpl" "$synthetic_source/"
 cat >"$synthetic_source/.chezmoidata/packages.yaml" <<'JSON'
-{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","gaming"],"darwin":["base"]}},"packages":{"editor":{"role":"base","install":{"linux":{"apt":["neovim"]}}},"node":{"role":"base","install":{"linux":{"apt":["nodejs"]}}},"steam":{"role":"gaming","install":{"linux":{"apt":["steam-installer","steam-devices"]}}}},"packageRemovals":{"linux":{"apt":["obsolete-pkg"]}}}
+{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","personal","gaming"],"darwin":["base","personal"]}},"packages":{"editor":{"role":"base","install":{"linux":{"apt":["neovim"]}}},"node":{"role":"base","install":{"linux":{"apt":["nodejs"]}}},"steam":{"role":"gaming","install":{"linux":{"apt":["steam-installer","steam-devices"]}}}},"packageRemovals":{"linux":{"apt":["obsolete-pkg"]}}}
 JSON
 render_synthetic() {
   local name=$1 override=$2
@@ -101,7 +101,7 @@ mkdir -p "$execution_source"
 cp -R "$source_dir/.chezmoitemplates" "$source_dir/.chezmoidata" "$execution_source/"
 cp "$source_dir/run_onchange_before_linux-install-packages.sh.tmpl" "$execution_source/"
 cat >"$execution_source/.chezmoidata/packages.yaml" <<'JSON'
-{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","gaming"],"darwin":["base"]}},"packages":{"editor":{"role":"base","install":{"linux":{"apt":["neovim"]}}},"steam":{"role":"gaming","install":{"linux":{"apt":["steam-installer","steam-devices"]}}}},"packageRemovals":{"linux":{"apt":[]}}}
+{"machineRolePolicy":{"required":["base"],"platforms":{"linux":["base","personal","gaming"],"darwin":["base","personal"]}},"packages":{"editor":{"role":"base","install":{"linux":{"apt":["neovim"]}}},"steam":{"role":"gaming","install":{"linux":{"apt":["steam-installer","steam-devices"]}}}},"packageRemovals":{"linux":{"apt":[]}}}
 JSON
 chezmoi --config "$empty_config" --source "$execution_source" --override-data "$execution_linux" \
   execute-template -f "$execution_source/run_onchange_before_linux-install-packages.sh.tmpl" >"$test_dir/execution.sh"
@@ -110,7 +110,7 @@ if grep -Eq 'alexpasmantier\.github\.io|ajeetdsouza/zoxide|herdr\.dev/install|ta
   echo "production custom installer in execution script" >&2; exit 1
 fi
 supported_bash=
-for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash /bin/bash; do
+for candidate in "$(command -v bash)" /opt/homebrew/bin/bash /usr/local/bin/bash /bin/bash; do
   if [[ -x $candidate ]] && "$candidate" -c 'declare -A package_states=()' 2>/dev/null; then
     supported_bash=$candidate
     break

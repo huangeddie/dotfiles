@@ -32,6 +32,10 @@ def render(source_dir: pathlib.Path, override: dict | None = None, expect_ok: bo
 
 
 def make_isolated_source(name: str, catalog: dict) -> pathlib.Path:
+    catalog["machineRolePolicy"] = {
+        "required": ["base"],
+        "platforms": {"linux": ["base", "personal", "gaming"], "darwin": ["base", "personal"]},
+    }
     dst = temp / name
     shutil.copytree(source / ".chezmoitemplates", dst / ".chezmoitemplates")
     shutil.copytree(source / ".chezmoidata", dst / ".chezmoidata")
@@ -79,10 +83,6 @@ def test_invalid_catalog_fails_when_upgrade_packages_enabled():
 
 def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualified_trust():
     catalog = {
-        "machineRolePolicy": {
-            "required": ["base"],
-            "platforms": {"linux": ["base", "gaming"], "darwin": ["base"]},
-        },
         "packages": {
             "hunk": {"role": "base", "install": {"darwin": {"brew": "modem-dev/tap/hunk", "trusted": True}}},
             "ghostty": {"role": "base", "install": {"darwin": {"cask": "ghostty"}}},
@@ -190,10 +190,6 @@ def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualif
 
 def test_bun_upgrade_installs_latest_for_all_allowed_packages_and_skips_when_empty():
     catalog = {
-        "machineRolePolicy": {
-            "required": ["base"],
-            "platforms": {"linux": ["base", "gaming"], "darwin": ["base"]},
-        },
         "packages": {
             "prettier": {"role": "base", "install": {"darwin": {"bun": "prettier"}, "linux": {"bun": "prettier"}}},
             "hunkdiff": {"role": "base", "install": {"darwin": {"bun": "hunkdiff"}, "linux": {"bun": "hunkdiff"}}},
@@ -254,12 +250,13 @@ def test_bun_upgrade_installs_latest_for_all_allowed_packages_and_skips_when_emp
     )
 
 
+# Resolve before replacing PATH with the fake apt tools. macOS /bin/bash
+# lacks the associative arrays used by the Linux upgrade script.
+linux_bash = shutil.which("bash") or "/bin/bash"
+
+
 def test_linux_upgrade_upgrades_only_installed_declared_apt_packages():
     catalog = {
-        "machineRolePolicy": {
-            "required": ["base"],
-            "platforms": {"linux": ["base", "gaming"], "darwin": ["base"]},
-        },
         "packages": {
             "editor": {"role": "base", "install": {"linux": {"apt": ["neovim"]}}},
             "search": {"role": "base", "install": {"linux": {"apt": ["ripgrep"]}}},
@@ -271,7 +268,7 @@ def test_linux_upgrade_upgrades_only_installed_declared_apt_packages():
     script.write_text(
         render(iso, {"chezmoi": {"os": "linux"}, "machineRoles": ["base"], "upgradePackages": True}).stdout
     )
-    subprocess.run(["/bin/bash", "-n", str(script)], check=True)
+    subprocess.run([linux_bash, "-n", str(script)], check=True)
 
     fake_bin = temp / "linux-bin"
     make_network_blocked_bin(fake_bin)
@@ -311,7 +308,7 @@ def test_linux_upgrade_upgrades_only_installed_declared_apt_packages():
         "APT_DPKG_STATE": str(dpkg_state),
         "APT_EFFECTS": str(apt_effects),
     }
-    subprocess.run(["/bin/bash", str(script)], env=base_env, check=True)
+    subprocess.run([linux_bash, str(script)], env=base_env, check=True)
     assert apt_effects.read_text().splitlines() == [
         "sudo apt-get update",
         "apt-get update",
@@ -323,16 +320,12 @@ def test_linux_upgrade_upgrades_only_installed_declared_apt_packages():
     # Case 2: zero installed packages -> zero sudo/apt-get calls
     dpkg_state.write_text("neovim not-installed\nripgrep not-installed\n")
     apt_effects.write_text("")
-    subprocess.run(["/bin/bash", str(script)], env=base_env, check=True)
+    subprocess.run([linux_bash, str(script)], env=base_env, check=True)
     assert apt_effects.read_text() == "", apt_effects.read_text()
 
 
 def test_linux_upgrade_allows_multiarch_planned_removals_and_aborts_on_unexpected_removal():
     catalog = {
-        "machineRolePolicy": {
-            "required": ["base"],
-            "platforms": {"linux": ["base", "gaming"], "darwin": ["base"]},
-        },
         "packages": {"editor": {"role": "base", "install": {"linux": {"apt": ["neovim"]}}}},
         "packageRemovals": {"linux": {"apt": ["lazygit"]}},
     }
@@ -356,7 +349,7 @@ def test_linux_upgrade_allows_multiarch_planned_removals_and_aborts_on_unexpecte
     # Allowed multiarch removal (lazygit:amd64 matches lazygit in packageRemovals)
     apt_effects.write_text("")
     subprocess.run(
-        ["/bin/bash", str(script)],
+        [linux_bash, str(script)],
         env={**base_env, "APT_SIM_OUTPUT": "Remv lazygit:amd64 [1.0]\n1 to remove"},
         check=True,
     )
@@ -365,7 +358,7 @@ def test_linux_upgrade_allows_multiarch_planned_removals_and_aborts_on_unexpecte
     # Unexpected multiarch removal aborts before sudo apt-get install
     apt_effects.write_text("")
     res = subprocess.run(
-        ["/bin/bash", str(script)],
+        [linux_bash, str(script)],
         env={**base_env, "APT_SIM_OUTPUT": "Remv critical-pkg:amd64 [1.0]\n1 to remove"},
         text=True,
         capture_output=True,

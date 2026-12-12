@@ -20,19 +20,11 @@
 {{- if or (ne (len $platforms) 2) (not (hasKey $platforms "linux")) (not (hasKey $platforms "darwin")) -}}
   {{- fail "machineRolePolicy.platforms must contain exactly linux and darwin" -}}
 {{- end -}}
-{{- $linuxRoles := get $platforms "linux" -}}
-{{- if or (not (kindIs "slice" $linuxRoles)) (ne (len $linuxRoles) 2) -}}
-  {{- fail "machineRolePolicy.platforms.linux must exactly equal [\"base\", \"gaming\"]" -}}
+{{- if not (deepEqual $platforms.linux (list "base" "personal" "gaming")) -}}
+  {{- fail "machineRolePolicy.platforms.linux must exactly equal [\"base\", \"personal\", \"gaming\"]" -}}
 {{- end -}}
-{{- if or (ne (index $linuxRoles 0) "base") (ne (index $linuxRoles 1) "gaming") -}}
-  {{- fail "machineRolePolicy.platforms.linux must exactly equal [\"base\", \"gaming\"]" -}}
-{{- end -}}
-{{- $darwinRoles := get $platforms "darwin" -}}
-{{- if or (not (kindIs "slice" $darwinRoles)) (ne (len $darwinRoles) 1) -}}
-  {{- fail "machineRolePolicy.platforms.darwin must exactly equal [\"base\"]" -}}
-{{- end -}}
-{{- if ne (index $darwinRoles 0) "base" -}}
-  {{- fail "machineRolePolicy.platforms.darwin must exactly equal [\"base\"]" -}}
+{{- if not (deepEqual $platforms.darwin (list "base" "personal")) -}}
+  {{- fail "machineRolePolicy.platforms.darwin must exactly equal [\"base\", \"personal\"]" -}}
 {{- end -}}
 
 {{- $machineRoles := get $root "machineRoles" -}}
