@@ -53,6 +53,12 @@ Prefer to scope the simplest most incremental spec changes. Rely on the user to
 explicitly expand the scope. Incremental spec changes are the most effective way
 of concentrating our attention, focus, and understanding.
 
+### Leverage libraries
+
+As one of the principles of "No Silver Bullet", leverage as much existing
+libraries as possible. However _trust_ is always a concern. Use proxy signals
+like popularity e.g. GitHub stars to assess trust.
+
 ## Test Driven Development
 
 All commit messages SHOULD follow the
