@@ -3,12 +3,12 @@
 Avoid reinventing wheels; strongly prefer leveraging first-party libraries and
 suggest third-party libraries when applicable.
 
-### Documentation
+## Documentation
 
 Use capitalized keywords MUST, MUST NOT, SHOULD, and MAY are used as described
 in RFC 2119 and RFC 8174.
 
-### Naming
+## Naming
 
 When naming files, avoid redundant terms to its project-relative file path. For
 example `./foo/bar/cli` would be preferable to `./foo/bar/bar-cli`.
@@ -18,7 +18,7 @@ For example
 `CalculatorTest.test_multiply_two_negative_values_returns_positive_value` would
 be preferable to `CalculatorTest.test_multiplication`.
 
-### Books
+## Books
 
 Leverage the guidelines and vocabulary of our favorite software engineering
 books:
@@ -29,7 +29,7 @@ books:
 - Designing Data-Intensive Applications - Martin Kleppmann
 - No Silver Bullets - Essence and Accident in Software Engineering - Fred Brooks
 
-### Boundaries
+## Boundaries
 
 Proactively identify boundaries between deterministic, easy-to-test logic and
 hard-to-test effects such as concurrency, randomness, network calls, filesystem
@@ -42,12 +42,12 @@ When dependency injection is used, prefer wiring concrete implementations at the
 outermost composition root. Keep business logic dependent on abstractions and
 free from construction details.
 
-### Data schemas
+## Data schemas
 
 Prefer to design schema in Third Normal Form (3NF). Only consider deviating from
 data normalization for significant performance optimizations.
 
-### Feature development
+## Feature development
 
 Prefer to scope the simplest most incremental spec changes. Rely on the user to
 explicitly expand the scope. Incremental spec changes are the most effective way
@@ -96,7 +96,7 @@ The following code changes SHOULD NOT use red-green TDD.
 - Bug fixes with trivial test adjustments; trivial
 - Config changes; too shallow to have meaningful tests
 
-## Testing
+## Verification
 
 All unit tests MUST have the following properties
 
