@@ -48,7 +48,7 @@ render_execution() {
   chezmoi --config "$empty_config" --source "$execution_source" --override-data "$override" \
     execute-template -f "$execution_source/run_onchange_before_darwin-install-packages.sh.tmpl" >"$test_dir/$name.sh"
   bash -n "$test_dir/$name.sh"
-  if grep -Eq 'sh\.rustup\.rs|claude\.ai/install\.sh' "$test_dir/$name.sh"; then
+  if grep -Eq 'sh\.rustup\.rs|claude\.ai/install\.sh|chatgpt\.com/codex/install\.sh' "$test_dir/$name.sh"; then
     echo "production custom installer in execution script" >&2; exit 1
   fi
 }
