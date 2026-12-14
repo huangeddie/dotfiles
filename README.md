@@ -23,11 +23,11 @@ and gaming on Linux. Explicit role selections are preserved without prompting.
 and add `"personal"` to `[data].machineRoles` to keep the previous package set.
 Inspect `chezmoi diff` before running `chezmoi apply`. Without `personal`:
 
-- Homebrew cleanup removes Cloudflared, CodexBar, Hex, mise, sccache, XcodeGen
-  and Zig on macOS, unless retained as dependencies.
+- Homebrew cleanup removes Cloudflared, CodexBar, gcloud CLI, Hex, mise,
+  sccache, vips, XcodeGen and Zig on macOS, unless retained as dependencies.
 - Bun global cleanup removes Pi and Todoist CLI on both platforms.
-- Custom installers skip Claude Code and Codex on macOS and Hex on Linux without
-  uninstalling existing copies.
+- Custom installers skip Claude Code and Codex on macOS and Hex and Tailscale
+  on Linux without uninstalling existing copies.
 
 Removing `gaming` purges the managed Steam packages. Package denials still
 apply to every selected role.

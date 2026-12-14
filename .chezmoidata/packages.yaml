@@ -128,7 +128,7 @@ packages:
       linux:
         apt: ["fzf"]
   gcloud-cli:
-    role: base
+    role: personal
     install:
       darwin:
         cask: "gcloud-cli"
@@ -258,7 +258,16 @@ packages:
       darwin:
         brew: "neovim"
       linux:
-        apt: ["neovim"]
+        custom:
+          executable: "nvim"
+          setup: |-
+            export PATH="$PATH:/opt/nvim-linux-x86_64/bin"
+          install: |-
+            curl -LO https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz
+            sudo rm -rf /opt/nvim-linux-x86_64
+            sudo tar -C /opt -xzf nvim-linux-x86_64.tar.gz
+            rm nvim-linux-x86_64.tar.gz
+        order: 80
   node:
     role: base
     install:
@@ -371,7 +380,7 @@ packages:
       darwin:
         brew: "swiftformat"
   tailscale:
-    role: base
+    role: personal
     install:
       linux:
         custom:
@@ -414,7 +423,7 @@ packages:
       darwin:
         brew: "uv"
   vips:
-    role: base
+    role: personal
     install:
       darwin:
         brew: "vips"
@@ -442,4 +451,4 @@ packages:
 
 packageRemovals:
   linux:
-    apt: ["ghostty", "lazygit", "libxkbcommon-dev", "pipewire-alsa", "wl-clipboard", "ydotool"]
+    apt: ["ghostty", "lazygit", "libxkbcommon-dev", "neovim", "pipewire-alsa", "wl-clipboard", "ydotool"]
