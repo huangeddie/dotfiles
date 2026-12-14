@@ -29,13 +29,11 @@ vim.keymap.set("n", "<leader>yA", function()
   path_util.copy_path({ all_buffers = true, annotated = true })
 end, { desc = "Copy all open buffer paths (@)" })
 
--- LazyVim overrides Neovim 0.13's built-in <C-l> (which clears multicursors)
--- with right-window navigation. Clear active multicursors first when present.
-local mc_ns = vim.api.nvim_create_namespace("nvim.multicursor")
-vim.keymap.set("n", "<C-l>", function()
-  if #vim.api.nvim_buf_get_extmarks(0, mc_ns, 0, -1, { limit = 1 }) > 0 then
-    vim.api.nvim_buf_clear_namespace(0, mc_ns, 0, -1)
-    return
-  end
-  vim.cmd.wincmd("l")
-end, { desc = "Clear multicursors or go to right window" })
+-- Restore Neovim 0.13's native <C-l> (overridden by LazyVim's <C-w>l).
+-- See :help CTRL-L-default
+vim.keymap.set(
+  "n",
+  "<C-l>",
+  '<Cmd>nohlsearch<Bar>diffupdate<Bar>call nvim_buf_clear_namespace(0, nvim_create_namespace("nvim.multicursor"), 0, -1)<Bar>normal! <C-L><CR>',
+  { desc = "Clear search, multicursors, and redraw" }
+)
