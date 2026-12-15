@@ -64,9 +64,11 @@ test_fixed_message_is_given_verbatim() {
   done
 }
 
-test_hidden_report_skill_is_named_as_a_file_to_read() {
-  has 'multi-media-report/SKILL.md' ||
-    fail 'the skill must name multi-media-report/SKILL.md as a file to read'
+test_hidden_skills_are_named_as_files_to_read() {
+  for hidden in asd-ste100 multi-media-report; do
+    has "$hidden/SKILL.md" ||
+      fail "the skill must name $hidden/SKILL.md as a file to read"
+  done
 }
 
 test_frontmatter_names_the_skill_and_describes_it
@@ -74,5 +76,5 @@ test_skill_stays_visible_to_agents_so_the_watcher_can_invoke_it
 test_skill_fits_in_one_read
 test_every_ledger_line_kind_is_given_verbatim
 test_fixed_message_is_given_verbatim
-test_hidden_report_skill_is_named_as_a_file_to_read
+test_hidden_skills_are_named_as_files_to_read
 printf 'PASS: maintain skill frontmatter, size, ledger lines and message\n'

@@ -258,19 +258,26 @@ It is named after the audit's start time with no colons or hyphens: the audit
 - The report MUST NOT link to the ledger. It stays one self-contained file, so
   only `reports/` is ever served and the ledgers stay off the network.
 - One section per surfaced finding: its number, a one-line title, a status icon
-  (inline SVG, never an emoji), a before/after diagram, "Why it cleared the bar"
-  naming the precedent, "If I'm wrong" with the cost and the size of the change,
-  and the reply that acts on it (`do 2`).
+  (inline SVG, never an emoji), the problem and its fix in one or two sentences
+  each, a before/after diagram, "Why it cleared the bar" naming the precedent,
+  "If I'm wrong" with the cost and the size of the change, and the reply that
+  acts on it (`do 2`).
+- The problem and the fix are written in ASD-STE100 (Simplified Technical
+  English), so the user reads each one once and cannot misread it. A
+  needs-your-call finding writes each lettered alternative the same way.
 - A needs-your-call finding shows its alternatives lettered (3a, 3b).
 - A map of the changed area, with the findings pinned on it, heads the report
   only when the audit spans enough modules to need one.
-- Minimal text. The diagram carries the finding, so it can be judged at a
-  glance.
+- Minimal text otherwise. The diagram carries the finding, so it can be judged
+  at a glance.
 
-Before serving, read `../multi-media-report/SKILL.md` (relative to this skill's
-directory). That skill is hidden from agents, so it never appears in the skill
-list and MUST be read as a file. It says how a page reaches the user from this
-machine.
+Two skills are hidden from agents, so they never appear in the skill list and
+MUST be read as files (relative to this skill's directory):
+
+- Before writing the report, read `../asd-ste100/SKILL.md`. It says how the
+  problem and the fix are worded.
+- Before serving, read `../multi-media-report/SKILL.md`. It says how a page
+  reaches the user from this machine.
 
 Serve `reports/` and nothing above it. The link dies with the session and the
 file stays on disk, which is why a resumed audit serves it again.
