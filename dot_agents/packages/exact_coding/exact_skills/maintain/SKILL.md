@@ -337,10 +337,18 @@ behind.
   line is appended. A note that states taste is also a directive.
 - A bare `do 3` on a finding with lettered alternatives picks none: ask which,
   in one line.
-- One change per finding, each in its own workspace (the `workspace` skill)
-  started from `<to>` (or the local default branch), with its tests run. The
-  user can then drop one fix without losing another, and unlanded work in the
-  caller's checkout never leaks into a fix.
+- One change per finding, started from `<to>` (or the local default branch),
+  with its tests run. The fixes are siblings: none is built on another, or on
+  unlanded work in the caller's checkout. The user can then drop one fix without
+  losing another, and nothing unlanded leaks into a fix.
+- In Git, each fix has its own workspace (the `workspace` skill), because a Git
+  checkout holds one branch at a time.
+- In Jujutsu, every fix is in the workspace this session is already in, as a new
+  change whose parent is `<to>`. That parent is what keeps the fixes apart, so a
+  workspace per fix isolates nothing more and leaves the user one more workspace
+  to remove for each fix. A workspace is created (the `workspace` skill) only
+  when this session is in no workspace of the target's repository, and then
+  once: every fix of the audit shares it.
 - In Git, a fix is always left as a local commit on its own worktree branch: not
   merged, not pushed, and no pull request opened. This holds whatever the host,
   and whether or not it has code review, because pushing publishes the fix
@@ -393,7 +401,8 @@ the `reported` line with `none` as the report path, and the `closed` line.
 | "No answer yet. I'll set a reminder, or count it as a skip."            | Wait. No timers, and no verdict the user did not give.                                                               |
 | "An audit is open, but the code has moved on. Start a fresh one."       | Resume the open audit. A second one buries the first.                                                                |
 | "I need a scratch checkout to look around."                             | An audit only reads. A workspace is created only by `do`.                                                            |
-| "These two findings touch the same file. One change."                   | One change per finding, each in its own workspace.                                                                   |
+| "These two findings touch the same file. One change."                   | One change per finding, each started from `<to>`.                                                                    |
+| "Each fix needs isolation. A new Jujutsu workspace per fix."            | Its parent `<to>` already isolates it. In Jujutsu all the fixes are sibling changes in one workspace.                |
 | "The tests pass. I'll merge it to save them a step."                    | Merging, pushing and sending for review happen only when asked.                                                      |
 | "The host has pull requests. I'll push the branch and open a draft."    | In Git a fix stays a local commit. Nothing is pushed and no pull request is opened.                                  |
 | "I'll stamp this ledger line with the current time."                    | `<iso>` is the audit's start time on every one of its lines.                                                         |
