@@ -270,7 +270,11 @@ It is named after the audit's start time with no colons or hyphens: the audit
   button. The user pastes that one line into the session. The text field is
   there because a browser blocks the clipboard on a page that is not served
   securely; the line can then be selected and copied by hand.
-- A finding with no choice is left out of the reply line, so it stays open.
+- Each finding also has a native text area for a comment or a question. It needs
+  no choice: its text joins the reply line as `note <n>, <text>`, with line
+  breaks turned into spaces.
+- A finding with no choice and no note is left out of the reply line, so it
+  stays open.
 - The page sends nothing and stores nothing. The pasted line is the only record
   of a choice, so the report stays a static file.
 - The problem and the fix are written in ASD-STE100 (Simplified Technical
@@ -322,10 +326,15 @@ behind.
 | `do 3a`            | Fix finding 3 with alternative a.                |
 | `skip 3, <reason>` | Skip finding 3. The reason is ledgered verbatim. |
 | `skip`             | Skip everything still open, with no reason.      |
+| `note 3, <text>`   | A comment or question on finding 3.              |
 
 - One reply MAY carry several of these, separated by `·`:
-  `do 1, 3a · skip 2, too early · skip 4`. A skip's reason runs to the next `·`.
-  `skip 4` with no reason skips finding 4 alone.
+  `do 1, 3a · skip 2, too early · skip 4`. A skip's reason or a note's text runs
+  to the next `·`. `skip 4` with no reason skips finding 4 alone.
+- A note is not a verdict. With a `do` on the same finding, it is an instruction
+  for that fix. Alone, it is answered in the session, briefly, and the finding
+  stays open; when the answer changes the fix or its alternatives, a new `Fix`
+  line is appended. A note that states taste is also a directive.
 - A bare `do 3` on a finding with lettered alternatives picks none: ask which,
   in one line.
 - One change per finding, each in its own workspace (the `workspace` skill)
@@ -347,12 +356,14 @@ behind.
 - Silence, a closed session and a vague reply are not verdicts.
 - The audit closes when every surfaced finding has a verdict: append `closed`.
 
-After acting on a reply, answer with one line per finding acted on, then what is
-still open (or `Audit closed.` when nothing is):
+After acting on a reply, answer with one line per finding acted on, then the
+answer to each note, then what is still open (or `Audit closed.` when nothing
+is):
 
 ```
 <n> done: <the branch and commit, or the uploaded change's link>
 <n> skipped: silences <this finding | the kind>
+<n>: <the answer to its note>
 Still open: <n> <title> · <n> <title>
 ```
 
@@ -389,4 +400,5 @@ the `reported` line with `none` as the report path, and the `closed` line.
 | "I'll link the ledger so they can see what was held back."              | The report MUST NOT link to the ledger. The held-back count expands in place.                                        |
 | "There is no test for this, so hold it back."                           | An objective problem surfaces unless held back by a skip or directive. Without a verifying test it needs their call. |
 | "The buttons could post the choice back and save them the paste."       | The page sends nothing. Only `reports/` is served, read-only, and the pasted line is the record.                     |
+| "Their note reads like approval. Record it as done."                    | A note is not a verdict. Answer it and leave the finding open.                                                       |
 | "The fix is in the report. The ledger line can be short."               | The report link dies with the session. The `Ruling` and `Fix` lines must stand alone.                                |
