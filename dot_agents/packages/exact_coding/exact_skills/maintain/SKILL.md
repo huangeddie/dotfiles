@@ -242,9 +242,9 @@ half-ruled to reconcile, and is simply run again.
 ## The report
 
 One self-contained HTML file per audit, in `reports/` beside the target ledger:
-styles and diagrams inlined, no external assets, every link relative. The page
-may be served under a path prefix or through a forwarded port, where absolute
-links break.
+styles, script and diagrams inlined, no external assets, every link relative.
+The page may be served under a path prefix or through a forwarded port, where
+absolute links break.
 
 It is named after the audit's start time with no colons or hyphens: the audit
 `2026-03-20T14:05:00Z` is reported in `reports/20260320T140500Z.html`. The
@@ -260,8 +260,19 @@ It is named after the audit's start time with no colons or hyphens: the audit
 - One section per surfaced finding: its number, a one-line title, a status icon
   (inline SVG, never an emoji), the problem and its fix in one or two sentences
   each, a before/after diagram, "Why it cleared the bar" naming the precedent,
-  "If I'm wrong" with the cost and the size of the change, and the reply that
-  acts on it (`do 2`).
+  "If I'm wrong" with the cost and the size of the change, and its choices.
+- The choices are native radio buttons, with none selected at first: `do` (or
+  one per lettered alternative: `do 3a`, `do 3b`) and `skip`. Selecting `skip`
+  shows a text field for an optional reason.
+- A reply bar stays in view at the bottom of the page. It holds the reply line
+  for the choices made so far, in the syntax under Replies
+  (`do 1, 3a · skip 2, too early`), in a read-only text field with a copy
+  button. The user pastes that one line into the session. The text field is
+  there because a browser blocks the clipboard on a page that is not served
+  securely; the line can then be selected and copied by hand.
+- A finding with no choice is left out of the reply line, so it stays open.
+- The page sends nothing and stores nothing. The pasted line is the only record
+  of a choice, so the report stays a static file.
 - The problem and the fix are written in ASD-STE100 (Simplified Technical
   English), so the user reads each one once and cannot misread it. A
   needs-your-call finding writes each lettered alternative the same way.
@@ -292,7 +303,9 @@ Reply here: do 1, 2 · do 3a · skip 3, <reason> · skip
 
 `<target>` is the target's name. `<url>` opens the report from the user's
 machine, in the form the report-serving skill gives. Line 3 is literal syntax
-help and is sent unchanged regardless of the finding numbers in this audit.
+help and is sent unchanged regardless of the finding numbers in this audit. It
+serves a user who types a reply; the report's reply bar writes the same syntax
+for one who clicks.
 
 Then wait. No timers, no polling and no reminders: the open audit in the ledger
 is what holds the user's place.
@@ -310,6 +323,9 @@ behind.
 | `skip 3, <reason>` | Skip finding 3. The reason is ledgered verbatim. |
 | `skip`             | Skip everything still open, with no reason.      |
 
+- One reply MAY carry several of these, separated by `·`:
+  `do 1, 3a · skip 2, too early · skip 4`. A skip's reason runs to the next `·`.
+  `skip 4` with no reason skips finding 4 alone.
 - A bare `do 3` on a finding with lettered alternatives picks none: ask which,
   in one line.
 - One change per finding, each in its own workspace (the `workspace` skill)
@@ -372,4 +388,5 @@ the `reported` line with `none` as the report path, and the `closed` line.
 | "I'll stamp this ledger line with the current time."                    | `<iso>` is the audit's start time on every one of its lines.                                                         |
 | "I'll link the ledger so they can see what was held back."              | The report MUST NOT link to the ledger. The held-back count expands in place.                                        |
 | "There is no test for this, so hold it back."                           | An objective problem surfaces unless held back by a skip or directive. Without a verifying test it needs their call. |
+| "The buttons could post the choice back and save them the paste."       | The page sends nothing. Only `reports/` is served, read-only, and the pasted line is the record.                     |
 | "The fix is in the report. The ledger line can be short."               | The report link dies with the session. The `Ruling` and `Fix` lines must stand alone.                                |
