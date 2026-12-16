@@ -16,6 +16,7 @@ if
   -- DISPLAY, so the automatic provider would copy to the host's clipboard
   -- instead of the herdr-app window's.
   or vim.env.HC_TERMINAL_ID
+  or vim.env.REX_BLOCK
   or vim.env.REX_SESSION
 then
   -- Reading the clipboard via OSC 52 requires the terminal to answer a

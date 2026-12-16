@@ -17,7 +17,7 @@ package.loaded["vim.ui.clipboard.osc52"] = {
   end,
 }
 
-local remote_markers = { "SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION", "TMUX", "HERDR_ENV", "HC_TERMINAL_ID", "REX_SESSION" }
+local remote_markers = { "SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION", "TMUX", "HERDR_ENV", "HC_TERMINAL_ID", "REX_BLOCK", "REX_SESSION" }
 for _, marker in ipairs(remote_markers) do
   vim.env[marker] = nil
 end
@@ -30,7 +30,7 @@ for _, marker in ipairs(remote_markers) do
   vim.env[marker] = "1"
   vim.g.clipboard = nil -- don't let the previous marker's provider leak in
   dofile(root .. "/dot_config/nvim/lua/config/options.lua")
-  assert(vim.g.clipboard.name == "OSC 52", marker .. " must select OSC 52")
+  assert(vim.g.clipboard and vim.g.clipboard.name == "OSC 52", marker .. " must select OSC 52")
   copies = {}
   require("util.path").copy_to_os_clipboard("folder/file name.lua")
   assert(#copies == 2, marker .. ": expected one copy per register, got " .. #copies)
