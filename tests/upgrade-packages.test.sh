@@ -81,7 +81,7 @@ def test_invalid_catalog_fails_when_upgrade_packages_enabled():
     assert "packages.prettier.unexpected" in res.stderr, res.stderr
 
 
-def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualified_trust():
+def test_darwin_upgrade_runs_brew_bundle_then_upgrades_formula_dependencies_and_preserves_qualified_trust():
     catalog = {
         "packages": {
             "hunk": {"role": "base", "install": {"darwin": {"brew": "modem-dev/tap/hunk", "trusted": True}}},
@@ -112,12 +112,14 @@ def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualif
     fake_bin = temp / "darwin-bin"
     make_network_blocked_bin(fake_bin)
     brew_calls = temp / "brew-calls.log"
+    brew_env_log = temp / "brew-env.log"
     brewfile_copy = temp / "captured-Brewfile"
     brew_bin = fake_bin / "brew"
     brew_bin.write_text(
         '#!/usr/bin/env bash\n'
         'set -euo pipefail\n'
         'printf "%s\\n" "$*" >>"$BREW_CALLS"\n'
+        'printf "HOMEBREW_NO_ASK=%s XDG_CONFIG_HOME=%s\\n" "${HOMEBREW_NO_ASK:-}" "${XDG_CONFIG_HOME:-}" >>"$BREW_ENV_LOG"\n'
         'for arg in "$@"; do\n'
         '  if [[ "$arg" == --file=* ]]; then\n'
         '    cp "${arg#--file=}" "$BREWFILE_COPY"\n'
@@ -129,21 +131,26 @@ def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualif
     brew_bin.chmod(0o755)
 
     brewfile_path_record = temp / "brewfile-path.txt"
+    darwin_home = temp / "darwin-home"
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if k not in ("HOMEBREW_NO_ASK", "XDG_CONFIG_HOME")},
         "PATH": f"{fake_bin}:/usr/bin:/bin",
-        "HOME": str(temp / "darwin-home"),
+        "HOME": str(darwin_home),
         "BREW_CALLS": str(brew_calls),
+        "BREW_ENV_LOG": str(brew_env_log),
         "BREWFILE_COPY": str(brewfile_copy),
         "BREWFILE_PATH": str(brewfile_path_record),
     }
-    (temp / "darwin-home").mkdir(parents=True, exist_ok=True)
+    darwin_home.mkdir(parents=True, exist_ok=True)
     subprocess.run(["/bin/bash", str(script)], env=env, check=True)
 
     calls = [shlex.split(line) for line in brew_calls.read_text().splitlines()]
-    assert len(calls) == 1, calls
+    envs = brew_env_log.read_text().splitlines()
+    assert len(calls) == 2, calls
     assert calls[0][:2] == ["bundle", "install"], calls
     assert "--verbose" in calls[0] and "--no-upgrade" not in calls[0], calls
+    assert calls[1] == ["upgrade", "--formula"], calls
+    assert envs[1] == f"HOMEBREW_NO_ASK=1 XDG_CONFIG_HOME={darwin_home}/.config", envs
     assert not pathlib.Path(brewfile_path_record.read_text()).exists(), "temp Brewfile leaked on success"
     assert sorted(brewfile_copy.read_text().splitlines()) == sorted([
         'tap "example/example-cask"',
@@ -152,7 +159,9 @@ def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualif
         'cask "example/example-cask/example-cask", trusted: true',
     ]), brewfile_copy.read_text()
 
-    # Denied prefix filtering + temp file cleanup on failure
+    # Denied prefix filtering + temp file cleanup on failure + abort before brew upgrade
+    brew_calls.write_text("")
+    brew_env_log.write_text("")
     denied_script = temp / "darwin-denied.sh"
     denied_script.write_text(
         render(
@@ -172,6 +181,8 @@ def test_darwin_upgrade_runs_brew_bundle_without_no_upgrade_and_preserves_qualif
         capture_output=True,
     )
     assert fail_res.returncode == 42, fail_res.returncode
+    failed_calls = [shlex.split(line) for line in brew_calls.read_text().splitlines()]
+    assert len(failed_calls) == 1 and failed_calls[0][:2] == ["bundle", "install"], failed_calls
     assert not pathlib.Path(brewfile_path_record.read_text()).exists(), "temp Brewfile leaked on failure"
     assert brewfile_copy.read_text().splitlines() == ['cask "ghostty"']
 

@@ -14,6 +14,9 @@ EOF
 
   echo "==> Upgrading Homebrew packages via brew bundle"
   brew bundle install --file="$brewfile" --verbose
+
+  echo "==> Upgrading outdated Homebrew formula dependencies"
+  HOMEBREW_NO_ASK=1 brew upgrade --formula
 )
 {{- end }}
 {{- if and (eq .os "linux") (gt (len .plan.apt.install) 0) }}
