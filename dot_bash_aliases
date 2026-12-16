@@ -92,6 +92,36 @@ alias hd='hunk diff'
 # Agent harnesses
 alias cl='claude'
 
+a() {
+  local selector="${XDG_CONFIG_HOME:-$HOME/.config}/agent-launcher/select.ts"
+  if ! command -v bun >/dev/null 2>&1; then
+    printf 'a: bun is required\n' >&2
+    return 127
+  fi
+  if [ ! -f "$selector" ]; then
+    printf 'a: selector not found at %s (run chezmoi apply)\n' "$selector" >&2
+    return 1
+  fi
+  local argv_file exit_code token
+  local -a cmd
+  argv_file=$(mktemp) || return $?
+  exit_code=0
+  AGENT_LAUNCHER_ARGV_FILE="$argv_file" bun --no-install "$selector" -- "$@" || exit_code=$?
+  if [ "$exit_code" -ne 0 ]; then
+    rm -f "$argv_file"
+    return "$exit_code"
+  fi
+  cmd=()
+  while IFS= read -r -d '' token; do
+    cmd+=("$token")
+  done < "$argv_file"
+  rm -f "$argv_file"
+  if [ "${#cmd[@]}" -eq 0 ]; then
+    return 0
+  fi
+  "${cmd[@]}"
+}
+
 # Multiplexer clients can be remote even when their panes lack SSH variables.
 # Send copies through the terminal in Rex and Herdr, including local panes.
 pi() {
