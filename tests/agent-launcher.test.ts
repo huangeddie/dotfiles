@@ -122,6 +122,21 @@ describe("parseConfig", () => {
         models = ["gemini"]
       `),
     ).toThrow(/agy.*model_flag/i);
+    expect(() =>
+      parseConfig(`
+        [harness.agy]
+        command = "agy"
+        models = ["gemini"]
+      `),
+    ).toThrow(/unknown.*harness/i);
+    expect(() =>
+      parseConfig(`
+        [harnesses.agy]
+        command = "agy"
+        promptFlag = "-i"
+        models = ["gemini"]
+      `),
+    ).toThrow(/agy.*unknown.*promptFlag/i);
   });
 });
 
@@ -249,7 +264,13 @@ describe("selectAgent", () => {
       which: fakeWhich(["claude"]),
       rng: sequenceRng([0, 0.5]),
     });
-    expect(positionalPrompt.argv).toEqual(["claude", "--model", "opus", "fix bug"]);
+    expect(positionalPrompt.argv).toEqual(["claude", "--model", "opus", "--", "fix bug"]);
+
+    const dashPositionalPrompt = selectAgent(sampleHarnesses, "-fix\nline 2", {
+      which: fakeWhich(["claude"]),
+      rng: sequenceRng([0, 0.5]),
+    });
+    expect(dashPositionalPrompt.argv).toEqual(["claude", "--model", "opus", "--", "-fix\nline 2"]);
   });
 });
 

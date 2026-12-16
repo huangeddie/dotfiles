@@ -57,6 +57,9 @@ function requireNonEmptyString(value: unknown, label: string): string {
   return value.trim();
 }
 
+const ALLOWED_ROOT_KEYS = new Set(["harnesses"]);
+const ALLOWED_HARNESS_KEYS = new Set(["command", "model_flag", "prompt_flag", "models"]);
+
 export function parseConfig(tomlSource: string): HarnessConfig[] {
   let parsed: unknown;
   try {
@@ -66,7 +69,16 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
     throw new Error(`Invalid TOML config: ${detail}`);
   }
 
-  if (!isPlainObject(parsed) || !isPlainObject(parsed.harnesses)) {
+  if (!isPlainObject(parsed)) {
+    throw new Error("Invalid config: missing [harnesses] table");
+  }
+
+  const unknownRootKeys = Object.keys(parsed).filter(key => !ALLOWED_ROOT_KEYS.has(key));
+  if (unknownRootKeys.length > 0) {
+    throw new Error(`Invalid config: unknown top-level key(s): ${unknownRootKeys.join(", ")}`);
+  }
+
+  if (!isPlainObject(parsed.harnesses)) {
     throw new Error("Invalid config: missing [harnesses] table");
   }
 
@@ -78,6 +90,11 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
   return entries.map(([name, raw]) => {
     if (!isPlainObject(raw)) {
       throw new Error(`Invalid config: harnesses.${name} must be a table`);
+    }
+
+    const unknownKeys = Object.keys(raw).filter(key => !ALLOWED_HARNESS_KEYS.has(key));
+    if (unknownKeys.length > 0) {
+      throw new Error(`Invalid config: harnesses.${name} has unknown key(s): ${unknownKeys.join(", ")}`);
     }
 
     const command = requireNonEmptyString(raw.command, `harnesses.${name}.command`);
@@ -179,7 +196,7 @@ export function selectAgent(
     if (harness.promptFlag !== undefined) {
       argv.push(harness.promptFlag, prompt);
     } else {
-      argv.push(prompt);
+      argv.push("--", prompt);
     }
   }
 

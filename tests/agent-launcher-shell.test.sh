@@ -70,6 +70,10 @@ command = "missing-harness-not-on-path"
 models = ["unused"]
 TOML
 
+cat > "$tmp_dir/configs/malformed.toml" <<'TOML'
+[harnesses.broken
+TOML
+
 test_launches_available_harness_prints_stderr_notice_and_propagates_exit_code() (
   export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/agy.toml"
   export FAKE_HARNESS_EXIT=7
@@ -93,7 +97,7 @@ test_preserves_complex_prompt_with_prompt_flag_and_positional() (
 
   export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/claude.toml"
   actual=$(a -- "$prompt" 2>/dev/null)
-  expected=$(printf 'osc52=unset\nargc=3\narg=<--model>\narg=<opus>\narg=<%s>\n' "$prompt")
+  expected=$(printf 'osc52=unset\nargc=4\narg=<--model>\narg=<opus>\narg=<-->\narg=<%s>\n' "$prompt")
   [ "$actual" = "$expected" ] || fail "positional prompt mismatch: $actual"
 )
 
@@ -131,17 +135,41 @@ test_errors_return_nonzero_without_launching() (
   export FAKE_LOG="$tmp_dir/err-invoked.log"
   : > "$FAKE_LOG"
 
-  for bad_case in unknown_flag extra_arg empty_prompt missing_config no_harnesses; do
-    result=0
-    case "$bad_case" in
-      unknown_flag) a --unknown-flag >/dev/null 2>&1 || result=$? ;;
-      extra_arg) a one two >/dev/null 2>&1 || result=$? ;;
-      empty_prompt) a "" >/dev/null 2>&1 || result=$? ;;
-      missing_config) AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/does-not-exist.toml" a >/dev/null 2>&1 || result=$? ;;
-      no_harnesses) AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/none.toml" a >/dev/null 2>&1 || result=$? ;;
+  assert_error() {
+    local label="$1"
+    local expected_exit="$2"
+    local expected_pattern="$3"
+    shift 3
+    local stderr_file="$tmp_dir/${label}.err"
+    local result=0
+    "$@" >/dev/null 2>"$stderr_file" || result=$?
+    [ "$result" = "$expected_exit" ] || fail "case $label expected exit $expected_exit, got $result (stderr: $(cat "$stderr_file"))"
+    case "$(cat "$stderr_file")" in
+      *"$expected_pattern"*) ;;
+      *) fail "case $label stderr missing '$expected_pattern': $(cat "$stderr_file")" ;;
     esac
-    [ "$result" -ne 0 ] || fail "case $bad_case unexpectedly succeeded"
-  done
+  }
+
+  run_with_config() {
+    (
+      export AGENT_LAUNCHER_CONFIG="$1"
+      a
+    )
+  }
+  run_without_bun() {
+    (
+      export PATH="/usr/bin:/bin"
+      a
+    )
+  }
+
+  assert_error unknown_flag 2 "a: unknown option: --unknown-flag" a --unknown-flag
+  assert_error extra_arg 2 "a: expected at most one prompt argument" a one two
+  assert_error empty_prompt 2 "a: prompt must not be empty" a ""
+  assert_error missing_config 1 "a: could not read config" run_with_config "$tmp_dir/configs/does-not-exist.toml"
+  assert_error malformed_toml 1 "a: Invalid TOML config" run_with_config "$tmp_dir/configs/malformed.toml"
+  assert_error no_harnesses 1 "a: no configured agent harnesses found on PATH" run_with_config "$tmp_dir/configs/none.toml"
+  assert_error missing_bun 127 "a: bun is required" run_without_bun
 
   [ ! -s "$FAKE_LOG" ] || fail "error case launched harness: $(cat "$FAKE_LOG")"
 )
