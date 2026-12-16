@@ -78,25 +78,25 @@ writing a spec.
 
 ## 4. Open one terminal session per task
 
-For each task, pick an available agent harness at random, unless the user names
-a CLI. Most common agent harnesses are
-
-- Antigravity
-- Claude Code
-- Pi
+For each task, unless the user names a specific CLI, launch the interactive
+agent via `a "<brief prompt>"` in an interactive login shell. `a` selects an
+available harness and model uniformly at random from
+`~/.config/agent-launcher/config.toml`, handles each CLI's prompt flag, and
+prints `a: <harness> (<model>)` on startup.
 
 When the agent exits, the tab drops into a login shell instead of closing.
 
 ## 5. Verify and report
 
 After a few seconds, capture each new terminal session. Confirm that the agent
-started and is working on its brief. If an agent failed to start, report it. Do
-not reopen it without telling the user.
+started and is working on its brief, noting the `a: <harness> (<model>)` startup
+line when launched via `a`. If an agent failed to start, report it. Do not
+reopen it without telling the user.
 
 Mark every task whose agent started successfully as `in-progress` in the project
 tracker (for example, `status: in-progress` in Obsidian task frontmatter), if
 the tracker supports it. Leave any task whose agent failed to start unchanged.
 
-Report the result as a table of tab names, tasks and CLIs. Note any agent whose
-brief contains settled decisions, and any agent told to start with a design
-session. Give the path of the brief directory.
+Report the result as a table of tab names, tasks, and CLIs/models. Note any
+agent whose brief contains settled decisions, and any agent told to start with
+a design session. Give the path of the brief directory.
