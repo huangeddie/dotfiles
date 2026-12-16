@@ -1,0 +1,24 @@
+[harnesses.agy]
+command = "agy"
+model_flag = "--model"
+prompt_flag = "-i"
+models = [
+  "gemini-4-neon-high",
+  "claude-opus-5-5-high",
+]
+
+[harnesses.claude]
+command = "claude"
+model_flag = "--model"
+models = [
+  "fable",
+  "opus",
+  "sonnet",
+]
+
+[harnesses.pi]
+command = "pi"
+model_flag = "--model"
+models = [
+  "openai-codex/gpt-6.3-astra",
+]
