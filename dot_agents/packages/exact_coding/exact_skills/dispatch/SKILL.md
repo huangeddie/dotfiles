@@ -18,10 +18,11 @@ session" also varies, but we primarily use two:
 - Herdr
   - "terminal session" => `space`
 
-**Scope:** This skill reads tasks, opens terminal sessions, and marks
-successfully dispatched tasks as `in-progress` in the project tracker (when the
-tracker supports task status). It does not implement, complete, reschedule, or
-otherwise edit tasks. Each dispatched agent owns its own task from there.
+**Scope:** This skill reads tasks, creates a workspace per task (when the
+project is version-controlled), opens terminal sessions, and marks successfully
+dispatched tasks as `in-progress` in the project tracker (when the tracker
+supports task status). It does not implement, complete, reschedule, or otherwise
+edit tasks. Each dispatched agent owns its own task from there.
 
 ## 1. Get the selection from the user
 
@@ -47,7 +48,22 @@ For each matching task, collect:
 - subtasks
 - comments, if any
 
-## 3. Write one brief per task
+## 3. Create one workspace per task
+
+Because agent sessions are tied to their startup working directory, you MUST
+create each task's workspace before launching its terminal session (when the
+project is tracked by Git or Jujutsu). Use the `workspace` skill:
+
+- For Git, run `command wt new "<task title>"` so it bypasses the shell wrapper
+  (leaving the current shell's directory and tab title untouched) and prints the
+  new worktree's absolute path.
+- For Jujutsu, create a new `jjd` workspace and capture its path.
+
+If the project is not version-controlled, use the current working directory. If
+workspace creation fails for a task, report the failure and skip dispatching
+that task.
+
+## 4. Write one brief per task
 
 Write each brief to a fresh temporary directory, for example from `mktemp -d`.
 Do not write briefs inside the repository.
@@ -57,11 +73,10 @@ Each brief contains:
 1. **The protocol.** Use this text as is:
 
    > You own one task from the project tracker. The user will discuss the
-   > details with you in this tab. Brief yourself on the project. Then ask the
-   > user your clarifying questions, each with a recommended answer. Before you
-   > start designing / implementing, you MUST use the `workspace` skill to
-   > create your own workspace and work there. Once your work is done, mark the
-   > task as "complete".
+   > details with you in this tab. You are already in your task's workspace; do
+   > not create another one. Brief yourself on the project. Then ask the user
+   > your clarifying questions, each with a recommended answer. Once your work
+   > is done, mark the task as "complete".
 
 2. **The task.** Include its content, description, section, priority, Todoist
    ID, subtasks and comments.
@@ -76,7 +91,10 @@ If a task is vague enough to need design work, such as a new feature with no
 clear behavior, tell its agent to brainstorm the design with the user before
 writing a spec.
 
-## 4. Open one terminal session per task
+## 5. Open one terminal session per task
+
+Open each task's terminal session rooted in the workspace directory created in
+Step 3, named after the task.
 
 For each task, unless the user names a specific CLI, launch the interactive
 agent via `a "<brief prompt>"` in an interactive login shell. `a` selects an
@@ -86,7 +104,7 @@ prints `a: <harness> (<model>)` on startup.
 
 When the agent exits, the tab drops into a login shell instead of closing.
 
-## 5. Verify and report
+## 6. Verify and report
 
 After a few seconds, capture each new terminal session. Confirm that the agent
 started and is working on its brief, noting the `a: <harness> (<model>)` startup
@@ -97,6 +115,6 @@ Mark every task whose agent started successfully as `in-progress` in the project
 tracker (for example, `status: in-progress` in Obsidian task frontmatter), if
 the tracker supports it. Leave any task whose agent failed to start unchanged.
 
-Report the result as a table of tab names, tasks, and CLIs/models. Note any
-agent whose brief contains settled decisions, and any agent told to start with
-a design session. Give the path of the brief directory.
+Report the result as a table of tab names, tasks, workspaces, and CLIs/models.
+Note any agent whose brief contains settled decisions, and any agent told to
+start with a design session. Give the path of the brief directory.
