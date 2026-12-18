@@ -25,6 +25,12 @@ to the source program's folder, and replaces itself with the fork. The source
 pane is not touched. When the pane cannot fork, it prints the reason and waits
 for Enter.
 
+The key also asks for a name for the new pane, because an unnamed fork and its
+source look the same in the agent list. Herdr App shows its own rename prompt
+on the new pane (`pane.rename`); Rex asks before it splits and sets the answer
+as the block's label. An empty or cancelled answer leaves the pane unnamed. The
+source pane keeps its name.
+
 ## Harness settings
 
 All optional, in the harness's table of the agent-launcher config:
