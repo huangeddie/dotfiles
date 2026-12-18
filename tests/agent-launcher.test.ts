@@ -50,14 +50,16 @@ describe("parseConfig", () => {
         command: "agy",
         modelFlag: "--model",
         promptFlag: "-i",
-        models: ["gemini-4-neon-high", "claude-opus-5-5-high"],
+        effortFlag: undefined,
+        models: [{ name: "gemini-4-neon-high" }, { name: "claude-opus-5-5-high" }],
       },
       {
         name: "claude",
         command: "claude",
         modelFlag: "-m",
         promptFlag: undefined,
-        models: ["opus"],
+        effortFlag: undefined,
+        models: [{ name: "opus" }],
       },
     ]);
   });
@@ -74,6 +76,36 @@ describe("parseConfig", () => {
     expect(byName.get("claude")?.models.length).toBeGreaterThan(0);
     expect(byName.get("pi")?.promptFlag).toBeUndefined();
     expect(byName.get("pi")?.models.length).toBeGreaterThan(0);
+  });
+
+  test("parses table model entries with effort alongside plain string models", () => {
+    const [harness] = parseConfig(`
+      [harnesses.claude]
+      command = "claude"
+      effort_flag = "--effort"
+      models = [{ name = "fable", effort = "medium" }, "opus"]
+    `);
+
+    expect(harness?.effortFlag).toBe("--effort");
+    expect(harness?.models).toEqual([{ name: "fable", effort: "medium" }, { name: "opus" }]);
+  });
+
+  test("rejects model effort without effort_flag and unknown model keys", () => {
+    expect(() =>
+      parseConfig(`
+        [harnesses.claude]
+        command = "claude"
+        models = [{ name = "fable", effort = "medium" }]
+      `),
+    ).toThrow(/claude.*effort_flag/i);
+    expect(() =>
+      parseConfig(`
+        [harnesses.claude]
+        command = "claude"
+        effort_flag = "--effort"
+        models = [{ name = "fable", level = "medium" }]
+      `),
+    ).toThrow(/claude.*unknown.*level/i);
   });
 
   test("rejects malformed TOML and invalid harness schemas", () => {
@@ -174,19 +206,19 @@ describe("selectAgent", () => {
       command: "agy",
       modelFlag: "--model",
       promptFlag: "-i",
-      models: ["gemini-4-neon-high", "claude-opus-5-5-high"],
+      models: [{ name: "gemini-4-neon-high" }, { name: "claude-opus-5-5-high" }],
     },
     {
       name: "claude",
       command: "claude",
       modelFlag: "--model",
-      models: ["fable", "opus", "sonnet"],
+      models: [{ name: "fable" }, { name: "opus" }, { name: "sonnet" }],
     },
     {
       name: "pi",
       command: "pi",
       modelFlag: "--model",
-      models: ["openai-codex/gpt-6.3-astra"],
+      models: [{ name: "openai-codex/gpt-6.3-astra" }],
     },
   ];
 
@@ -275,6 +307,34 @@ describe("selectAgent", () => {
 });
 
 describe("formatting, config path resolution, and argv encoding", () => {
+  test("adds the effort flag before the prompt and reports effort in notice and dry-run", () => {
+    const selection = selectAgent(
+      [
+        {
+          name: "claude",
+          command: "claude",
+          modelFlag: "--model",
+          effortFlag: "--effort",
+          models: [{ name: "fable", effort: "medium" }],
+        },
+      ],
+      "fix bug",
+      { which: fakeWhich(["claude"]), rng: sequenceRng([0, 0]) },
+    );
+
+    expect(selection.argv).toEqual([
+      "claude",
+      "--model",
+      "fable",
+      "--effort",
+      "medium",
+      "--",
+      "fix bug",
+    ]);
+    expect(formatLaunchNotice(selection)).toBe("a: claude (fable medium)");
+    expect(formatDryRun(selection)).toContain("effort: medium");
+  });
+
   test("formats launch notice and dry-run output with shell quoting", () => {
     const selection = selectAgent(
       [
@@ -283,7 +343,7 @@ describe("formatting, config path resolution, and argv encoding", () => {
           command: "agy",
           modelFlag: "--model",
           promptFlag: "-i",
-          models: ["gemini-4-neon-high"],
+          models: [{ name: "gemini-4-neon-high" }],
         },
       ],
       "fix 'this'\nnow",

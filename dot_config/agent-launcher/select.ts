@@ -2,17 +2,24 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+export interface ModelConfig {
+  name: string;
+  effort?: string;
+}
+
 export interface HarnessConfig {
   name: string;
   command: string;
   modelFlag: string;
   promptFlag?: string;
-  models: string[];
+  effortFlag?: string;
+  models: ModelConfig[];
 }
 
 export interface Selection {
   harness: HarnessConfig;
   model: string;
+  effort?: string;
   argv: string[];
 }
 
@@ -58,7 +65,34 @@ function requireNonEmptyString(value: unknown, label: string): string {
 }
 
 const ALLOWED_ROOT_KEYS = new Set(["harnesses"]);
-const ALLOWED_HARNESS_KEYS = new Set(["command", "model_flag", "prompt_flag", "models"]);
+const ALLOWED_HARNESS_KEYS = new Set([
+  "command",
+  "model_flag",
+  "prompt_flag",
+  "effort_flag",
+  "models",
+]);
+const ALLOWED_MODEL_KEYS = new Set(["name", "effort"]);
+
+function parseModel(raw: unknown, label: string, effortFlag: string | undefined): ModelConfig {
+  if (!isPlainObject(raw)) {
+    return { name: requireNonEmptyString(raw, label) };
+  }
+
+  const unknownKeys = Object.keys(raw).filter(key => !ALLOWED_MODEL_KEYS.has(key));
+  if (unknownKeys.length > 0) {
+    throw new Error(`Invalid config: ${label} has unknown key(s): ${unknownKeys.join(", ")}`);
+  }
+
+  const name = requireNonEmptyString(raw.name, `${label}.name`);
+  if (raw.effort === undefined) {
+    return { name };
+  }
+  if (effortFlag === undefined) {
+    throw new Error(`Invalid config: ${label}.effort requires the harness to set effort_flag`);
+  }
+  return { name, effort: requireNonEmptyString(raw.effort, `${label}.effort`) };
+}
 
 export function parseConfig(tomlSource: string): HarnessConfig[] {
   let parsed: unknown;
@@ -114,12 +148,17 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
       }
     }
 
+    const effortFlag =
+      raw.effort_flag === undefined
+        ? undefined
+        : requireNonEmptyString(raw.effort_flag, `harnesses.${name}.effort_flag`);
+
     if (!Array.isArray(raw.models) || raw.models.length === 0) {
-      throw new Error(`Invalid config: harnesses.${name}.models must be a non-empty array of strings`);
+      throw new Error(`Invalid config: harnesses.${name}.models must be a non-empty array`);
     }
 
     const models = raw.models.map((item, idx) =>
-      requireNonEmptyString(item, `harnesses.${name}.models[${idx}]`),
+      parseModel(item, `harnesses.${name}.models[${idx}]`, effortFlag),
     );
 
     return {
@@ -127,6 +166,7 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
       command,
       modelFlag,
       promptFlag,
+      effortFlag,
       models,
     };
   });
@@ -190,7 +230,10 @@ export function selectAgent(
 
   const harness = pickUniform(eligible, deps.rng);
   const model = pickUniform(harness.models, deps.rng);
-  const argv = [harness.command, harness.modelFlag, model];
+  const argv = [harness.command, harness.modelFlag, model.name];
+  if (harness.effortFlag !== undefined && model.effort !== undefined) {
+    argv.push(harness.effortFlag, model.effort);
+  }
 
   if (prompt !== undefined) {
     if (harness.promptFlag !== undefined) {
@@ -200,11 +243,12 @@ export function selectAgent(
     }
   }
 
-  return { harness, model, argv };
+  return { harness, model: model.name, effort: model.effort, argv };
 }
 
 export function formatLaunchNotice(selection: Selection): string {
-  return `a: ${selection.harness.name} (${selection.model})`;
+  const label = [selection.model, selection.effort].filter(Boolean).join(" ");
+  return `a: ${selection.harness.name} (${label})`;
 }
 
 function shellQuote(token: string): string {
@@ -218,6 +262,7 @@ export function formatDryRun(selection: Selection): string {
   return [
     `harness: ${selection.harness.name}`,
     `model: ${selection.model}`,
+    ...(selection.effort === undefined ? [] : [`effort: ${selection.effort}`]),
     `command: ${selection.argv.map(shellQuote).join(" ")}`,
   ].join("\n");
 }

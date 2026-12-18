@@ -4,21 +4,20 @@ model_flag = "--model"
 prompt_flag = "-i"
 models = [
   "gemini-4-neon-high",
-  "claude-opus-5-5-high",
 ]
 
 [harnesses.claude]
 command = "claude"
 model_flag = "--model"
+effort_flag = "--effort"
 models = [
-  "fable",
-  "opus",
-  "sonnet",
+  { name = "fable", effort = "medium" },
+  { name = "opus", effort = "high" },
 ]
 
 [harnesses.pi]
 command = "pi"
 model_flag = "--model"
 models = [
-  "openai-codex/gpt-6.3-astra",
+  "openai-codex/gpt-6.3-astra:high",
 ]
