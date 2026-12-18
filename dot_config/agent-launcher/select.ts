@@ -71,6 +71,10 @@ const ALLOWED_HARNESS_KEYS = new Set([
   "prompt_flag",
   "effort_flag",
   "models",
+  // Read by agent-fork, not by the launcher.
+  "fork_args",
+  "fork_input",
+  "session_record",
 ]);
 const ALLOWED_MODEL_KEYS = new Set(["name", "effort"]);
 

@@ -30,3 +30,29 @@ rex.bind("alt+cmd+l", "pane.focus", { direction = "right" })
 
 -- iTerm2 (Default profile Keyboard Map)
 rex.bind("delete", "pane.send_key", { key = "ctrl+d" })
+
+-- Fork the focused pane's agent into a split (docs/agent-fork.md).
+local function agent_fork(direction)
+  return function(ctx)
+    return rex.call("session.new_split", {
+      session_id = ctx.session_id,
+      anchor_id = ctx.block_id,
+      direction = direction,
+      side = "after",
+      focus = true,
+      layout = rex.layout.block({
+        flavor = "com.superlogical.terminal.shell",
+        options = {
+          command = { "agent-fork", "--from", "rex:" .. ctx.block_id },
+          interactive = true,
+        },
+      }),
+    })
+  end
+end
+rex.action({ name = "agent_fork_right", title = "Fork Agent Right", run = agent_fork("horizontal") })
+rex.action({ name = "agent_fork_down", title = "Fork Agent Down", run = agent_fork("vertical") })
+rex.bind("ctrl+alt+f", "agent_fork_right")
+rex.bind("ctrl+alt+shift+f", "agent_fork_down")
+rex.bind("ctrl+space>f", "agent_fork_right")
+rex.bind("ctrl+space>shift+f", "agent_fork_down")
