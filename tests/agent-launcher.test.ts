@@ -90,6 +90,23 @@ describe("parseConfig", () => {
     expect(harness?.models).toEqual([{ name: "fable", effort: "medium" }, { name: "opus" }]);
   });
 
+  test("accepts the fork settings that agent-fork reads and leaves the harness unchanged", () => {
+    const [harness] = parseConfig(`
+[harnesses.jetski]
+command = "jetski"
+fork_args = ["--conversation", "{id}"]
+fork_input = "/fork"
+session_record = "~/.local/state/agents/{pane}.json"
+models = ["m"]
+`);
+
+    expect(harness).toEqual(parseConfig(`
+[harnesses.jetski]
+command = "jetski"
+models = ["m"]
+`)[0]);
+  });
+
   test("rejects model effort without effort_flag and unknown model keys", () => {
     expect(() =>
       parseConfig(`

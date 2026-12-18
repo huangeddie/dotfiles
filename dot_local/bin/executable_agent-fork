@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Start a fork of the agent that runs in another pane, in this pane.
+
+A multiplexer key splits the focused pane and runs this in the new one:
+
+    agent-fork --from herdr:<terminal>
+    agent-fork --from rex:<block>
+
+It finds the harness in the source pane, then replaces itself with a fork of
+that agent. Each harness says how it forks in
+~/.config/agent-launcher/config.toml:
+
+    fork_args       arguments that start the fork; {id} is the source session
+    fork_input      text to type once the new session is idle (optional)
+    session_record  JSON file with the source pane's "conversation"; {pane} is
+                    the source pane (required when fork_args has {id})
+"""
+import dataclasses
+import json
+import os
+import subprocess
+import sys
+import time
+import tomllib
+
+USAGE = "Usage: agent-fork --from (herdr:<terminal> | rex:<block>)"
+SETTLED = ("idle", "done")
+
+
+class ForkError(Exception):
+    """Why this pane cannot become a fork; shown to the user."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Harness:
+    name: str
+    command: str
+    fork_args: tuple = None
+    fork_input: str = None
+    session_record: str = None
+
+
+@dataclasses.dataclass(frozen=True)
+class Process:
+    """The foreground program of a pane."""
+
+    names: tuple
+    cwd: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Plan:
+    argv: tuple
+    cwd: str
+    input: str = None
+
+
+def parse_source(text):
+    kind, _, pane = text.partition(":")
+    if kind not in ("herdr", "rex") or not pane:
+        raise ForkError(f"unknown source pane: {text!r}\n{USAGE}")
+    return kind, pane
+
+
+def parse_harnesses(text):
+    harnesses = []
+    for name, raw in (tomllib.loads(text).get("harnesses") or {}).items():
+        fork_args = raw.get("fork_args")
+        harness = Harness(
+            name=name,
+            command=raw.get("command", name),
+            fork_args=None if fork_args is None else tuple(fork_args),
+            fork_input=raw.get("fork_input"),
+            session_record=raw.get("session_record"),
+        )
+        if harness.fork_input and harness.fork_args is None:
+            raise ForkError(f"harnesses.{name}: fork_input needs fork_args")
+        if _wants_id(harness) and not harness.session_record:
+            raise ForkError(f"harnesses.{name}: fork_args has {{id}} but no session_record")
+        harnesses.append(harness)
+    return harnesses
+
+
+def _wants_id(harness):
+    return any("{id}" in arg for arg in harness.fork_args or ())
+
+
+def match_harness(harnesses, names):
+    for harness in harnesses:
+        if os.path.basename(harness.command) in names:
+            return harness
+    return None
+
+
+def plan_fork(harness, source, pane, read_record, home):
+    if harness.fork_args is None:
+        raise ForkError(f"{harness.name} cannot fork: it has no fork_args in the agent-launcher config")
+    args = harness.fork_args
+    if _wants_id(harness):
+        path = harness.session_record.replace("{pane}", pane)
+        if path.startswith("~/"):
+            path = home + path[1:]
+        try:
+            session = json.loads(read_record(path))["conversation"]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise ForkError(
+                f"no {harness.name} session is recorded for this pane yet; "
+                "it is recorded when the agent finishes a turn"
+            ) from None
+        args = tuple(arg.replace("{id}", session) for arg in args)
+    return Plan((harness.command, *args), source.cwd, harness.fork_input)
+
+
+def type_when_idle(status, send, sleep, text, attempts=240, interval=0.25):
+    """Sends `text` once the program reports that it waits for input.
+
+    A multiplexer can refuse input while a pane still starts, and a lookup can
+    fail for a moment; both count as not ready yet.
+    """
+    for _ in range(attempts):
+        try:
+            if status() in SETTLED:
+                send(text)
+                return True
+        except ForkError:
+            pass
+        sleep(interval)
+    return False
+
+
+def _unique(names):
+    return tuple(dict.fromkeys(name for name in names if name))
+
+
+class Herdr:
+    """Herdr App terminals, through herdr-core's `hc`."""
+
+    def __init__(self, run, env):
+        self._run, self._env = run, env
+
+    def _view(self, pane):
+        return json.loads(self._run(["hc", "get", pane]) or "{}")
+
+    def process(self, pane):
+        view = self._view(pane)
+        foreground = view.get("foreground") or {}
+        argv = foreground.get("argv") or view.get("argv") or ()
+        # An agent started through a wrapper script is `bash <script> ...`.
+        names = [os.path.basename(arg) for arg in argv[:2] if not arg.startswith("-")]
+        names.append((view.get("status") or {}).get("app"))
+        return Process(_unique(names), foreground.get("cwd") or view.get("cwd") or "")
+
+    def status(self, pane):
+        return (self._view(pane).get("status") or {}).get("state")
+
+    def send(self, pane, text):
+        # From inside a terminal, hc wraps the text as a message from that
+        # terminal, which a program cannot run as a command. Send as a person.
+        env = {k: v for k, v in self._env.items() if k not in ("HC_TERMINAL_ID", "HC_SCOPE")}
+        self._run(["hc", "send", pane, text], env)
+
+    def own_pane(self):
+        return self._env.get("HC_TERMINAL_ID")
+
+
+class Rex:
+    """Rex blocks, through the `rex` CLI."""
+
+    def __init__(self, run, env):
+        self._run, self._env = run, env
+
+    def _target(self, pane):
+        target = ["-b", pane]
+        session = self._env.get("REX_SESSION")
+        return ["-s", session, *target] if session else target
+
+    def _call(self, pane, method):
+        argv = ["rex", "--autostart=false", "do", *self._target(pane), f"com.superlogical.terminal.{method}"]
+        return json.loads(self._run(argv) or "{}")
+
+    def _records(self, pane):
+        return self._call(pane, "program_status").get("records") or []
+
+    def process(self, pane):
+        foreground = self._call(pane, "process").get("foreground") or {}
+        names = [
+            os.path.basename(foreground.get(key) or "").lstrip("-")
+            for key in ("name", "invoked_path", "argv0")
+        ]
+        names.extend(record.get("app") for record in self._records(pane))
+        return Process(_unique(names), foreground.get("cwd") or "")
+
+    def status(self, pane):
+        records = self._records(pane)
+        return records[0].get("state") if records else None
+
+    def send(self, pane, text):
+        self._run(["rex", "--autostart=false", "send", *self._target(pane), text + "\r"])
+
+    def own_pane(self):
+        return self._env.get("REX_BLOCK")
+
+
+def run_command(argv, env=None):
+    try:
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ForkError(f"{argv[0]}: {error}") from None
+    if done.returncode != 0:
+        raise ForkError(f"{' '.join(argv[:3])} failed: {(done.stderr or done.stdout).strip()}")
+    return done.stdout
+
+
+def read_text(path):
+    with open(path, encoding="utf-8") as file:
+        return file.read()
+
+
+def launcher_config_path(env, home):
+    """The agent-launcher config, found the way the launcher finds it."""
+    if env.get("AGENT_LAUNCHER_CONFIG"):
+        return env["AGENT_LAUNCHER_CONFIG"]
+    base = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    return os.path.join(base, "agent-launcher", "config.toml")
+
+
+def read_launcher_config():
+    return read_text(launcher_config_path(os.environ, os.path.expanduser("~")))
+
+
+def spawn_detached(work):
+    """Runs `work` in a child that outlives the exec of this process."""
+    if os.fork() == 0:
+        try:
+            os.setsid()
+            work()
+        finally:
+            os._exit(0)
+
+
+def wait_for_key():
+    print("Press Enter to close...", file=sys.stderr)
+    try:
+        sys.stdin.readline()
+    except (OSError, KeyboardInterrupt):
+        pass
+
+
+def main(
+    argv,
+    muxes=None,
+    read_config=read_launcher_config,
+    read_record=read_text,
+    home=None,
+    chdir=os.chdir,
+    execute=os.execvp,
+    spawn=spawn_detached,
+    pause=wait_for_key,
+):
+    if tuple(argv) in (("-h",), ("--help",)):
+        print((__doc__ or "").strip())
+        return 0
+    if len(argv) != 2 or argv[0] != "--from":
+        print(USAGE, file=sys.stderr)
+        return 2
+    if muxes is None:
+        muxes = {"herdr": Herdr(run_command, os.environ), "rex": Rex(run_command, os.environ)}
+    try:
+        kind, pane = parse_source(argv[1])
+        mux = muxes[kind]
+        source = mux.process(pane)
+        try:
+            harnesses = parse_harnesses(read_config())
+        except (OSError, tomllib.TOMLDecodeError) as error:
+            raise ForkError(f"cannot read the agent-launcher config: {error}") from None
+        harness = match_harness(harnesses, source.names)
+        if harness is None:
+            raise ForkError(f"no agent to fork: that pane runs {', '.join(source.names) or 'nothing'}")
+        plan = plan_fork(harness, source, pane, read_record, home or os.path.expanduser("~"))
+    except ForkError as error:
+        # The pane closes when this exits, so keep the reason on screen.
+        print(f"agent-fork: {error}", file=sys.stderr)
+        pause()
+        return 1
+    if plan.input:
+        own = mux.own_pane()
+        spawn(lambda: type_when_idle(
+            status=lambda: mux.status(own),
+            send=lambda text: mux.send(own, text),
+            sleep=time.sleep,
+            text=plan.input,
+        ))
+    if plan.cwd:
+        chdir(plan.cwd)
+    execute(plan.argv[0], list(plan.argv))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
