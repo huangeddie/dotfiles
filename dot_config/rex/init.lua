@@ -34,19 +34,26 @@ rex.bind("delete", "pane.send_key", { key = "ctrl+d" })
 -- Fork the focused pane's agent into a split (docs/agent-fork.md).
 local function agent_fork(direction)
   return function(ctx)
+    local block = {
+      flavor = "com.superlogical.terminal.shell",
+      options = {
+        command = { "agent-fork", "--from", "rex:" .. ctx.block_id },
+        interactive = true,
+      },
+    }
+    -- Ask for the fork's name, so that it can be told from its source. An
+    -- empty or cancelled answer leaves the new pane unnamed.
+    local answered, name = pcall(rex.ui.input, { title = "Name the fork" })
+    if answered and type(name) == "string" and name ~= "" then
+      block.label = name
+    end
     return rex.call("session.new_split", {
       session_id = ctx.session_id,
       anchor_id = ctx.block_id,
       direction = direction,
       side = "after",
       focus = true,
-      layout = rex.layout.block({
-        flavor = "com.superlogical.terminal.shell",
-        options = {
-          command = { "agent-fork", "--from", "rex:" .. ctx.block_id },
-          interactive = true,
-        },
-      }),
+      layout = rex.layout.block(block),
     })
   end
 end
