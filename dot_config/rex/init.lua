@@ -63,3 +63,9 @@ rex.bind("ctrl+alt+f", "agent_fork_right")
 rex.bind("ctrl+alt+shift+f", "agent_fork_down")
 rex.bind("ctrl+space>f", "agent_fork_right")
 rex.bind("ctrl+space>shift+f", "agent_fork_down")
+
+-- Remote hosts
+rex.host({
+  label = "minipc.taild2f9b4.ts.net",
+  endpoint = "https://minipc.taild2f9b4.ts.net",
+})
