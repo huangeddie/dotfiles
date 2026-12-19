@@ -1,0 +1,204 @@
+{{- /*
+Shell functions that reconcile declared apt packages: `sync_apt_packages` reads
+the caller's `apt_install_packages` and `apt_remove_packages` Bash arrays, which
+MUST be defined before it is called.
+
+Context: a dict with `aptCacheRefresh`, which says when `apt-get update` runs
+before missing packages are looked up:
+  "always"      refresh every time a declared package is missing
+  "when-empty"  refresh only when /var/lib/apt/lists is missing or empty
+*/ -}}
+{{- $refresh := get . "aptCacheRefresh" -}}
+{{- if not (has $refresh (list "always" "when-empty")) -}}
+{{- fail (printf "sync-apt-packages.sh.tmpl: aptCacheRefresh must be \"always\" or \"when-empty\", got %q" $refresh) -}}
+{{- end -}}
+validate_package_sets() {
+  local package
+  local -a overlap=()
+  declare -A install_set=()
+
+  for package in "${apt_install_packages[@]}" "${apt_remove_packages[@]}"; do
+    if [[ -z "$package" ]]; then
+      echo "apt package declarations must not be empty" >&2
+      return 1
+    fi
+  done
+
+  for package in "${apt_install_packages[@]}"; do
+    install_set["$package"]=1
+  done
+
+  for package in "${apt_remove_packages[@]}"; do
+    if [[ -n "${install_set[$package]+present}" ]]; then
+      overlap+=("$package")
+    fi
+  done
+
+  if (( ${#overlap[@]} > 0 )); then
+    echo "apt package manifest conflict; packages cannot be installed and removed:" >&2
+    printf '  %s\n' "${overlap[@]}" >&2
+    return 1
+  fi
+}
+
+query_dpkg_state() {
+  dpkg-query -W -f='${Status}' "$1" 2>/dev/null
+}
+
+is_installed() {
+  local raw_state want error state
+  raw_state=$(query_dpkg_state "$1") || return 1
+  read -r want error state <<<"$raw_state"
+  [[ "$state" == "installed" ]]
+}
+
+is_config_files() {
+  local raw_state want error state
+  raw_state=$(query_dpkg_state "$1") || return 1
+  read -r want error state <<<"$raw_state"
+  [[ "$state" == "config-files" ]]
+}
+
+simulate_apt() {
+  local result_variable=$1
+  local operation=$2
+  local output
+  shift 2
+
+  if ! output=$(LC_ALL=C apt-get --simulate "$@" 2>&1); then
+    echo "apt $operation simulation failed:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  fi
+
+  printf -v "$result_variable" '%s' "$output"
+}
+
+assert_safe_removal_plan() {
+  local operation=$1
+  local output=$2
+  local package base_package summary removal_count
+  local -a planned=()
+  local -a unexpected=()
+  shift 2
+  declare -A allowed=()
+
+  for package in "$@"; do
+    allowed["$package"]=1
+  done
+
+  summary=$(grep -Eo '[0-9]+ to remove' <<<"$output" | tail -n 1 || true)
+  if [[ -z "$summary" ]]; then
+    echo "cannot validate apt $operation simulation; removal summary not recognized:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  fi
+  removal_count=${summary%% *}
+
+  mapfile -t planned < <(
+    awk '$1 == "Remv" || $1 == "Purg" { print $2 }' <<<"$output"
+  )
+
+  if (( ${#planned[@]} != removal_count )); then
+    echo "cannot validate apt $operation simulation; expected $removal_count removal actions but parsed ${#planned[@]}:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  fi
+
+  for package in "${planned[@]}"; do
+    base_package="${package%%:*}"
+    if [[ -z "${allowed[$package]+present}" && -z "${allowed[$base_package]+present}" ]]; then
+      unexpected+=("$package")
+    fi
+  done
+
+  if (( ${#unexpected[@]} > 0 )); then
+    echo "apt $operation simulation proposed removals outside apt.remove" >&2
+    echo "allowed removals: ${*:-<none>}" >&2
+    echo "planned removals: ${planned[*]}" >&2
+    echo "unexpected removals: ${unexpected[*]}" >&2
+    return 1
+  fi
+}
+
+sync_apt_packages() {
+  local package apt_install_plan apt_purge_plan
+  local -a missing_packages=()
+  local -a available_packages=()
+  local -a installed_desired_packages=()
+  local -a auto_remove_packages=()
+  local -a purge_packages=()
+
+  validate_package_sets
+
+  for package in "${apt_install_packages[@]}"; do
+    if ! is_installed "$package"; then
+      missing_packages+=("$package")
+    fi
+  done
+
+  if (( ${#missing_packages[@]} > 0 )); then
+{{- if eq $refresh "when-empty" }}
+    if [ ! -d "/var/lib/apt/lists/" ] || [ "$(find /var/lib/apt/lists/ -maxdepth 0 -empty)" ]; then
+      echo "🔄 Package cache empty, updating..."
+      sudo apt-get update
+    fi
+{{- else }}
+    sudo apt-get update
+{{- end }}
+
+    for package in "${missing_packages[@]}"; do
+      if apt-cache show "$package" >/dev/null 2>&1; then
+        available_packages+=("$package")
+      else
+        echo "⚠️ Warning: Package '$package' is not available in apt cache. Skipping." >&2
+      fi
+    done
+  fi
+
+  if (( ${#available_packages[@]} > 0 )); then
+    echo "==> Simulating apt package installation: ${available_packages[*]}"
+    simulate_apt apt_install_plan "install" install -- "${available_packages[@]}"
+    assert_safe_removal_plan "install" "$apt_install_plan" "${apt_remove_packages[@]}"
+
+    echo "==> Installing apt packages: ${available_packages[*]}"
+    sudo apt-get install -y -- "${available_packages[@]}"
+  fi
+
+  for package in "${apt_install_packages[@]}"; do
+    if is_installed "$package"; then
+      installed_desired_packages+=("$package")
+    fi
+  done
+
+  if (( ${#installed_desired_packages[@]} > 0 )); then
+    echo "==> Marking desired apt packages manual: ${installed_desired_packages[*]}"
+    sudo apt-mark manual "${installed_desired_packages[@]}"
+  fi
+
+  for package in "${apt_remove_packages[@]}"; do
+    if is_installed "$package"; then
+      auto_remove_packages+=("$package")
+    elif is_config_files "$package"; then
+      purge_packages+=("$package")
+    fi
+  done
+
+  if (( ${#auto_remove_packages[@]} > 0 )); then
+    echo "==> Marking retired apt packages automatic: ${auto_remove_packages[*]}"
+    sudo apt-mark auto "${auto_remove_packages[@]}"
+  fi
+
+  if (( ${#purge_packages[@]} > 0 )); then
+    echo "==> Simulating apt residual config purge: ${purge_packages[*]}"
+    simulate_apt apt_purge_plan "purge" purge -- "${purge_packages[@]}"
+    assert_safe_removal_plan "purge" "$apt_purge_plan" "${apt_remove_packages[@]}"
+
+    echo "==> Purging apt residual configs: ${purge_packages[*]}"
+    sudo apt-get purge -y -- "${purge_packages[@]}"
+  fi
+
+  echo "==> Purging automatically installed orphan packages"
+  sudo apt-get autoremove --purge -y
+}
+{{- /* callers own the newline after the last function */ -}}
