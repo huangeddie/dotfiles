@@ -5,7 +5,7 @@ description:
 ---
 
 Merge the branch / worktree back to the canonical branch, e.g. main or master,
-locally and clean up.
+locally, push (if applicable), and clean up.
 
 ## Worktree and branch cleanup
 
