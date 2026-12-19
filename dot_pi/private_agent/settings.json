@@ -17,17 +17,11 @@
     {
       "source": "~/.agents/packages/devops"
     },
-    "npm:pi-subagents",
     "npm:pi-web-access"
   ],
-  "subagents": {
-    "defaultModel": "gpt-6.1-sol",
-    "defaultProvider": "openai-codex"
-  },
   "tuiMode": "fullscreen",
   "hideThinkingBlock": true,
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.90.0",
-    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0"
+    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.49.0"
   }
 }
