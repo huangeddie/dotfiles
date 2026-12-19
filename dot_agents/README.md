@@ -27,6 +27,11 @@ Agent harnesses with configs that don't quite align with our configuration can
 refer to those configs by either pointing to the resulting target path
 (~/.agents/) or by symlink.
 
+Codex reads the shared instructions through `~/.codex/AGENTS.md`. Each link in
+`~/.codex/skills/` points to a package's `skills/` directory, so adding a skill
+within `coding`, `devops`, or `superpowers` needs no separate Codex setup.
+Run `codex debug prompt-input` to check which instructions and skills it sees.
+
 Note that we have agent-provider specific manifests like `dot_claude-plugin`
 within our config. This is ok because it doesn't compromise the content of our
 agnostic configs.
