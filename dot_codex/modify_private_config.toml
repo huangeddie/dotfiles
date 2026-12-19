@@ -1,0 +1,3 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /* Merge into Codex config so its local writes (model, projects, hooks, tui) survive. */ -}}
+{{- fromToml .chezmoi.stdin | setValueAtPath "approval_policy" "never" | setValueAtPath "sandbox_mode" "danger-full-access" | toToml -}}
