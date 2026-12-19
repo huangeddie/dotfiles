@@ -7,11 +7,18 @@ import {
   buildInvocation,
   formatDryRun,
   formatList,
+  formatReport,
+  hasFailures,
   parseCliArgs,
   parseConfig,
   resolveConfigPath,
   resolveProviders,
+  runCouncil,
+  type DelegateResult,
+  type ProcessOutput,
   type ProviderConfig,
+  type ProviderInvocation,
+  type RunnerDeps,
 } from "../dot_config/council/run";
 
 function fakeWhich(available: string[]): (command: string) => string | null {
@@ -355,5 +362,163 @@ describe("formatList and formatDryRun", () => {
     expect(out).toContain("Gemini (gemini)");
     expect(out).toContain("prompt: flag (--print)");
     expect(out).toContain("command: agy --mode plan --print '-check '\\''a'\\'''");
+  });
+});
+
+describe("runCouncil", () => {
+  const providers: ProviderConfig[] = [
+    { name: "claude", label: "Claude Opus", command: "claude", args: ["--print"], prompt: { kind: "stdin" } },
+    { name: "gemini", label: "Gemini", command: "agy", args: ["--mode", "plan"], prompt: { kind: "flag", flag: "--print" } },
+  ];
+
+  test("launches all invocations concurrently, preserves config order, and forwards cwd and timeoutMs", async () => {
+    const started: string[] = [];
+    const seenOptions: Array<{ cwd: string; timeoutMs: number }> = [];
+    const resolvers = new Map<string, (output: ProcessOutput) => void>();
+
+    const deps: RunnerDeps = {
+      spawn: (invocation: ProviderInvocation, options) => {
+        started.push(invocation.provider.name);
+        seenOptions.push(options);
+        return new Promise<ProcessOutput>(resolve => {
+          resolvers.set(invocation.provider.name, resolve);
+        });
+      },
+    };
+
+    const invocations = providers.map(provider => buildInvocation(provider, "audit"));
+    const pending = runCouncil(invocations, { cwd: "/repo", timeoutSeconds: 45 }, deps);
+
+    expect(started).toEqual(["claude", "gemini"]);
+    expect(seenOptions).toEqual([
+      { cwd: "/repo", timeoutMs: 45_000 },
+      { cwd: "/repo", timeoutMs: 45_000 },
+    ]);
+
+    // Finish second provider before first to confirm config order is preserved.
+    resolvers.get("gemini")!({ exitCode: 0, stdout: "gemini ok", stderr: "", timedOut: false, durationMs: 12 });
+    resolvers.get("claude")!({ exitCode: 0, stdout: "claude ok", stderr: "", timedOut: false, durationMs: 34 });
+
+    const results = await pending;
+    expect(results.map(result => result.provider.name)).toEqual(["claude", "gemini"]);
+    expect(results.map(result => result.stdout)).toEqual(["claude ok", "gemini ok"]);
+  });
+
+  test("catches spawn errors per provider without aborting siblings and passes timeoutMs 0 when disabled", async () => {
+    const seenTimeouts: number[] = [];
+    const deps: RunnerDeps = {
+      spawn: async (invocation, options) => {
+        seenTimeouts.push(options.timeoutMs);
+        if (invocation.provider.name === "claude") {
+          throw new Error("ENOENT: claude");
+        }
+        return { exitCode: 0, stdout: "gemini ok", stderr: "", timedOut: false, durationMs: 5 };
+      },
+    };
+
+    const invocations = providers.map(provider => buildInvocation(provider, "audit"));
+    const results = await runCouncil(invocations, { cwd: "/repo", timeoutSeconds: 0 }, deps);
+
+    expect(seenTimeouts).toEqual([0, 0]);
+    expect(results[0]).toMatchObject({
+      provider: providers[0],
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      timedOut: false,
+      spawnError: "ENOENT: claude",
+    });
+    expect(results[1]).toMatchObject({
+      provider: providers[1],
+      exitCode: 0,
+      stdout: "gemini ok",
+      timedOut: false,
+    });
+  });
+});
+
+describe("hasFailures and formatReport", () => {
+  const baseProvider: ProviderConfig = {
+    name: "claude",
+    label: "Claude Opus",
+    command: "claude",
+    args: ["--print"],
+    prompt: { kind: "stdin" },
+  };
+  const geminiProvider: ProviderConfig = {
+    name: "gemini",
+    label: "Gemini",
+    command: "agy",
+    args: [],
+    prompt: { kind: "flag", flag: "--print" },
+  };
+
+  test("hasFailures returns false only when every delegate exits 0 without timeout or spawn error", () => {
+    const ok: DelegateResult = {
+      provider: baseProvider,
+      exitCode: 0,
+      stdout: "9/10",
+      stderr: "",
+      timedOut: false,
+      durationMs: 100,
+    };
+    expect(hasFailures([ok])).toBe(false);
+    expect(hasFailures([ok, { ...ok, exitCode: 1 }])).toBe(true);
+    expect(hasFailures([ok, { ...ok, timedOut: true }])).toBe(true);
+    expect(hasFailures([ok, { ...ok, exitCode: null, spawnError: "boom" }])).toBe(true);
+  });
+
+  test("formatReport emits Markdown sections with status, stdout, and stderr only when non-empty", () => {
+    const report = formatReport([
+      {
+        provider: baseProvider,
+        exitCode: 0,
+        stdout: "Score: 9/10\nLooks clean.",
+        stderr: "",
+        timedOut: false,
+        durationMs: 1200,
+      },
+      {
+        provider: geminiProvider,
+        exitCode: 2,
+        stdout: "partial",
+        stderr: "auth warning",
+        timedOut: false,
+        durationMs: 500,
+      },
+      {
+        provider: { ...geminiProvider, name: "slow", label: "Slow" },
+        exitCode: null,
+        stdout: "",
+        stderr: "",
+        timedOut: true,
+        durationMs: 10_000,
+      },
+      {
+        provider: { ...geminiProvider, name: "broken", label: "Broken" },
+        exitCode: null,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        spawnError: "ENOENT",
+        durationMs: 1,
+      },
+    ]);
+
+    expect(report).toContain("## Claude Opus (claude)");
+    expect(report).toContain("Status: ok");
+    expect(report).toContain("Score: 9/10\nLooks clean.");
+    expect(report).not.toMatch(/## Claude Opus \(claude\)[\s\S]*?### stderr[\s\S]*?## Gemini/);
+
+    expect(report).toContain("## Gemini (gemini)");
+    expect(report).toContain("Status: failed (exit 2)");
+    expect(report).toContain("### stderr");
+    expect(report).toContain("auth warning");
+
+    expect(report).toContain("## Slow (slow)");
+    expect(report).toContain("Status: timed out");
+
+    expect(report).toContain("## Broken (broken)");
+    expect(report).toContain("Status: error: ENOENT");
   });
 });

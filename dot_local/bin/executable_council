@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+runner="${XDG_CONFIG_HOME:-$HOME/.config}/council/run.ts"
+if ! command -v bun >/dev/null 2>&1; then
+  printf 'council: bun is required\n' >&2
+  exit 127
+fi
+if [ ! -f "$runner" ]; then
+  printf 'council: runner not found at %s (run chezmoi apply)\n' "$runner" >&2
+  exit 1
+fi
+exec bun --no-install "$runner" "$@"

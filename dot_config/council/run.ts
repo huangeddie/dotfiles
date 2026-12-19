@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 export type PromptDelivery =
@@ -26,6 +28,44 @@ export interface ProviderInvocation {
   argv: string[];
   stdin?: string;
 }
+
+export interface ProcessOutput {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  spawnError?: string;
+  durationMs: number;
+}
+
+export interface DelegateResult extends ProcessOutput {
+  provider: ProviderConfig;
+}
+
+export interface RunnerDeps {
+  spawn: (
+    invocation: ProviderInvocation,
+    options: { cwd: string; timeoutMs: number },
+  ) => Promise<ProcessOutput>;
+}
+
+const USAGE_TEXT = [
+  "Usage: council [options]",
+  "",
+  "Run configured read-only review providers in parallel from TOML config.",
+  "",
+  "Options:",
+  "  --providers <a,b>      Comma-separated subset of configured provider names",
+  "  --timeout <seconds>    Per-delegate timeout in seconds (0 disables; default: 600)",
+  "  --prompt <text>        Prompt text (reads stdin if omitted)",
+  "  --prompt-file <path>   Read prompt text from file",
+  "  --dry-run              Print resolved provider commands without running them",
+  "  --list                 List configured providers and PATH availability",
+  "  -h, --help             Show this help message",
+  "",
+  "Environment:",
+  "  COUNCIL_CONFIG         Override config path (default: $XDG_CONFIG_HOME/council/config.toml)",
+].join("\n");
 
 export class UsageError extends Error {
   constructor(message: string) {
@@ -323,4 +363,258 @@ export function formatDryRun(invocations: ProviderInvocation[]): string {
       ].join("\n"),
     )
     .join("\n\n");
+}
+
+export async function runCouncil(
+  invocations: ProviderInvocation[],
+  options: { cwd: string; timeoutSeconds: number },
+  deps: RunnerDeps,
+): Promise<DelegateResult[]> {
+  const timeoutMs = options.timeoutSeconds > 0 ? Math.round(options.timeoutSeconds * 1000) : 0;
+  return Promise.all(
+    invocations.map(async invocation => {
+      const startedAt = Date.now();
+      try {
+        const output = await deps.spawn(invocation, { cwd: options.cwd, timeoutMs });
+        return { provider: invocation.provider, ...output };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+          provider: invocation.provider,
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+          timedOut: false,
+          spawnError: message,
+          durationMs: Date.now() - startedAt,
+        };
+      }
+    }),
+  );
+}
+
+export function hasFailures(results: DelegateResult[]): boolean {
+  return results.some(
+    result => result.timedOut || result.spawnError !== undefined || result.exitCode !== 0,
+  );
+}
+
+function formatStatus(result: DelegateResult): string {
+  if (result.timedOut) {
+    return "timed out";
+  }
+  if (result.spawnError !== undefined) {
+    return `error: ${result.spawnError}`;
+  }
+  if (result.exitCode === 0) {
+    return "ok";
+  }
+  return `failed (exit ${result.exitCode ?? "unknown"})`;
+}
+
+function formatDuration(durationMs: number): string {
+  return `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+export function formatReport(results: DelegateResult[]): string {
+  return results
+    .map(result => {
+      const lines = [
+        `## ${result.provider.label} (${result.provider.name})`,
+        `Status: ${formatStatus(result)} (${formatDuration(result.durationMs)})`,
+        "",
+        result.stdout.trimEnd(),
+      ];
+      const stderr = result.stderr.trimEnd();
+      if (stderr.length > 0) {
+        lines.push("", "### stderr", "", "```text", stderr, "```");
+      }
+      return lines.join("\n");
+    })
+    .join("\n\n---\n\n");
+}
+
+interface StreamCapture {
+  promise: Promise<string>;
+  cancel: () => void;
+}
+
+function captureStream(stream: ReadableStream<Uint8Array>): StreamCapture {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let cancelled = false;
+
+  const promise = (async () => {
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value) {
+          text += decoder.decode(value, { stream: true });
+        }
+      }
+      text += decoder.decode();
+    } catch {
+      // Stream cancelled on timeout or closed abnormally.
+    } finally {
+      reader.releaseLock();
+    }
+    return text;
+  })();
+
+  return {
+    promise,
+    cancel: () => {
+      if (!cancelled) {
+        cancelled = true;
+        void reader.cancel().catch(() => {});
+      }
+    },
+  };
+}
+
+async function spawnProcess(
+  invocation: ProviderInvocation,
+  options: { cwd: string; timeoutMs: number },
+): Promise<ProcessOutput> {
+  const startedAt = Date.now();
+  const proc = Bun.spawn(invocation.argv, {
+    cwd: options.cwd,
+    stdin: invocation.stdin !== undefined ? new TextEncoder().encode(invocation.stdin) : "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  const stdoutCapture = captureStream(proc.stdout);
+  const stderrCapture = captureStream(proc.stderr);
+
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timeoutResolve: (() => void) | undefined;
+  const timeoutPromise = new Promise<void>(resolve => {
+    timeoutResolve = resolve;
+  });
+
+  if (options.timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // Process already exited.
+      }
+      stdoutCapture.cancel();
+      stderrCapture.cancel();
+      timeoutResolve?.();
+    }, options.timeoutMs);
+  }
+
+  try {
+    const exitCode = await Promise.race([
+      proc.exited,
+      timeoutPromise.then(async () => {
+        await Promise.race([
+          proc.exited,
+          new Promise<void>(resolve => setTimeout(resolve, 100)),
+        ]);
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          // Process already exited.
+        }
+        return null;
+      }),
+    ]);
+
+    const [stdout, stderr] = await Promise.all([
+      stdoutCapture.promise,
+      stderrCapture.promise,
+    ]);
+    return {
+      exitCode: timedOut ? null : exitCode,
+      stdout,
+      stderr,
+      timedOut,
+      durationMs: Date.now() - startedAt,
+    };
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+async function readPromptInput(parsed: ParsedArgs): Promise<string> {
+  if (parsed.prompt !== undefined) {
+    return parsed.prompt;
+  }
+  if (parsed.promptFile !== undefined) {
+    let contents: string;
+    try {
+      contents = readFileSync(parsed.promptFile, "utf8");
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`could not read prompt file ${parsed.promptFile}: ${detail}`);
+    }
+    if (contents.trim().length === 0) {
+      throw new UsageError(`prompt file ${parsed.promptFile} is empty`);
+    }
+    return contents;
+  }
+  const stdinText = await Bun.stdin.text();
+  if (stdinText.trim().length === 0) {
+    throw new UsageError("prompt must not be empty (pass --prompt, --prompt-file, or pipe stdin)");
+  }
+  return stdinText;
+}
+
+if (import.meta.main) {
+  try {
+    const parsed = parseCliArgs(Bun.argv.slice(2));
+    if (parsed.mode === "help") {
+      process.stdout.write(`${USAGE_TEXT}\n`);
+      process.exit(0);
+    }
+
+    const configPath = resolveConfigPath(process.env, homedir());
+    let tomlSource: string;
+    try {
+      tomlSource = readFileSync(configPath, "utf8");
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`could not read config at ${configPath}: ${detail}`);
+    }
+
+    const configured = parseConfig(tomlSource);
+    const which = (command: string) => Bun.which(command);
+
+    if (parsed.mode === "list") {
+      process.stdout.write(`${formatList(configured, which)}\n`);
+      process.exit(0);
+    }
+
+    const selected = resolveProviders(configured, parsed.providers, which);
+    const prompt = await readPromptInput(parsed);
+    const invocations = selected.map(provider => buildInvocation(provider, prompt));
+
+    if (parsed.mode === "dry-run") {
+      process.stdout.write(`${formatDryRun(invocations)}\n`);
+      process.exit(0);
+    }
+
+    const results = await runCouncil(
+      invocations,
+      { cwd: process.cwd(), timeoutSeconds: parsed.timeoutSeconds },
+      { spawn: spawnProcess },
+    );
+    process.stdout.write(`${formatReport(results)}\n`);
+    process.exit(hasFailures(results) ? 1 : 0);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`council: ${message}\n`);
+    process.exit(error instanceof UsageError ? 2 : 1);
+  }
 }
