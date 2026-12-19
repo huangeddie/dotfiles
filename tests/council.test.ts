@@ -11,6 +11,7 @@ import {
   hasFailures,
   parseCliArgs,
   parseConfig,
+  readPromptInput,
   resolveConfigPath,
   resolveProviders,
   runCouncil,
@@ -106,6 +107,7 @@ describe("parseConfig", () => {
       command: "pi",
       prompt: { kind: "arg" },
     });
+    expect(byName.get("gpt")?.args).toContain("--no-mcp");
   });
 
   test("rejects malformed TOML and missing or empty providers table", () => {
@@ -520,5 +522,39 @@ describe("hasFailures and formatReport", () => {
 
     expect(report).toContain("## Broken (broken)");
     expect(report).toContain("Status: error: ENOENT");
+  });
+});
+
+describe("readPromptInput", () => {
+  test("rejects immediately with UsageError when stdin is a TTY and no prompt flag is given", async () => {
+    let stdinRead = false;
+    await expect(
+      readPromptInput(
+        { mode: "run", timeoutSeconds: DEFAULT_TIMEOUT_SECONDS },
+        {
+          isTTY: true,
+          readStdin: async () => {
+            stdinRead = true;
+            return "ignored";
+          },
+        },
+      ),
+    ).rejects.toThrow(UsageError);
+    expect(stdinRead).toBe(false);
+  });
+
+  test("reads piped stdin when not a TTY and rejects whitespace-only stdin with UsageError", async () => {
+    const prompt = await readPromptInput(
+      { mode: "run", timeoutSeconds: DEFAULT_TIMEOUT_SECONDS },
+      { isTTY: false, readStdin: async () => "review this" },
+    );
+    expect(prompt).toBe("review this");
+
+    await expect(
+      readPromptInput(
+        { mode: "run", timeoutSeconds: DEFAULT_TIMEOUT_SECONDS },
+        { isTTY: false, readStdin: async () => "   \n" },
+      ),
+    ).rejects.toThrow(UsageError);
   });
 });

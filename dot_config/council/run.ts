@@ -476,6 +476,41 @@ function captureStream(stream: ReadableStream<Uint8Array>): StreamCapture {
   };
 }
 
+const activeProcessGroups = new Set<number>();
+
+function killProcessGroup(
+  proc: { pid?: number; kill: (signal?: number | NodeJS.Signals) => void },
+  signal: NodeJS.Signals,
+): void {
+  if (typeof proc.pid === "number" && proc.pid > 0) {
+    try {
+      process.kill(-proc.pid, signal);
+      return;
+    } catch {
+      // Fall back to direct child kill if process group no longer exists.
+    }
+  }
+  try {
+    proc.kill(signal);
+  } catch {
+    // Process already exited.
+  }
+}
+
+function terminateActiveProcessGroups(signal: NodeJS.Signals): void {
+  for (const pid of activeProcessGroups) {
+    try {
+      process.kill(-pid, signal);
+    } catch {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // Process already exited.
+      }
+    }
+  }
+}
+
 async function spawnProcess(
   invocation: ProviderInvocation,
   options: { cwd: string; timeoutMs: number },
@@ -483,10 +518,14 @@ async function spawnProcess(
   const startedAt = Date.now();
   const proc = Bun.spawn(invocation.argv, {
     cwd: options.cwd,
+    detached: true,
     stdin: invocation.stdin !== undefined ? new TextEncoder().encode(invocation.stdin) : "ignore",
     stdout: "pipe",
     stderr: "pipe",
   });
+  if (typeof proc.pid === "number" && proc.pid > 0) {
+    activeProcessGroups.add(proc.pid);
+  }
 
   const stdoutCapture = captureStream(proc.stdout);
   const stderrCapture = captureStream(proc.stderr);
@@ -501,11 +540,7 @@ async function spawnProcess(
   if (options.timeoutMs > 0) {
     timer = setTimeout(() => {
       timedOut = true;
-      try {
-        proc.kill("SIGTERM");
-      } catch {
-        // Process already exited.
-      }
+      killProcessGroup(proc, "SIGTERM");
       stdoutCapture.cancel();
       stderrCapture.cancel();
       timeoutResolve?.();
@@ -520,11 +555,7 @@ async function spawnProcess(
           proc.exited,
           new Promise<void>(resolve => setTimeout(resolve, 100)),
         ]);
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          // Process already exited.
-        }
+        killProcessGroup(proc, "SIGKILL");
         return null;
       }),
     ]);
@@ -544,10 +575,21 @@ async function spawnProcess(
     if (timer !== undefined) {
       clearTimeout(timer);
     }
+    if (typeof proc.pid === "number" && proc.pid > 0) {
+      activeProcessGroups.delete(proc.pid);
+    }
   }
 }
 
-async function readPromptInput(parsed: ParsedArgs): Promise<string> {
+export interface PromptInputDeps {
+  isTTY?: boolean;
+  readStdin?: () => Promise<string>;
+}
+
+export async function readPromptInput(
+  parsed: ParsedArgs,
+  deps: PromptInputDeps = {},
+): Promise<string> {
   if (parsed.prompt !== undefined) {
     return parsed.prompt;
   }
@@ -564,7 +606,14 @@ async function readPromptInput(parsed: ParsedArgs): Promise<string> {
     }
     return contents;
   }
-  const stdinText = await Bun.stdin.text();
+  const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY);
+  if (isTTY) {
+    throw new UsageError(
+      "no prompt provided on stdin (pass --prompt, --prompt-file, or pipe stdin)",
+    );
+  }
+  const readStdin = deps.readStdin ?? (() => Bun.stdin.text());
+  const stdinText = await readStdin();
   if (stdinText.trim().length === 0) {
     throw new UsageError("prompt must not be empty (pass --prompt, --prompt-file, or pipe stdin)");
   }
@@ -572,6 +621,17 @@ async function readPromptInput(parsed: ParsedArgs): Promise<string> {
 }
 
 if (import.meta.main) {
+  const onSigInt = () => {
+    terminateActiveProcessGroups("SIGTERM");
+    process.exit(130);
+  };
+  const onSigTerm = () => {
+    terminateActiveProcessGroups("SIGTERM");
+    process.exit(143);
+  };
+  process.on("SIGINT", onSigInt);
+  process.on("SIGTERM", onSigTerm);
+
   try {
     const parsed = parseCliArgs(Bun.argv.slice(2));
     if (parsed.mode === "help") {
@@ -616,5 +676,8 @@ if (import.meta.main) {
     const message = error instanceof Error ? error.message : String(error);
     process.stderr.write(`council: ${message}\n`);
     process.exit(error instanceof UsageError ? 2 : 1);
+  } finally {
+    process.off("SIGINT", onSigInt);
+    process.off("SIGTERM", onSigTerm);
   }
 }

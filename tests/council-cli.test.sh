@@ -38,7 +38,12 @@ SH
 
 cat > "$tmp_dir/bin/fake-slow" <<'SH'
 #!/bin/sh
-sleep 10
+sleep 10 &
+child_pid=$!
+if [ -n "${SLOW_CHILD_PID_FILE:-}" ]; then
+  printf '%s\n' "$child_pid" > "$SLOW_CHILD_PID_FILE"
+fi
+wait "$child_pid"
 printf 'too late\n'
 SH
 
@@ -171,6 +176,7 @@ test_partial_failure_prints_all_sections_and_exits_one() (
 
 test_timeout_kills_slow_provider_preserves_sibling_and_exits_one() (
   export COUNCIL_CONFIG="$tmp_dir/configs/timeout.toml"
+  export SLOW_CHILD_PID_FILE="$tmp_dir/slow-child.pid"
   out_file="$tmp_dir/timeout.out"
   start_s=$(date +%s)
   rc=0
@@ -178,6 +184,12 @@ test_timeout_kills_slow_provider_preserves_sibling_and_exits_one() (
   elapsed_s=$(( $(date +%s) - start_s ))
   [ "$rc" = 1 ] || fail "expected exit 1 on timeout, got $rc"
   [ "$elapsed_s" -lt 4 ] || fail "timeout took too long (${elapsed_s}s); grandchild pipe likely leaked"
+  [ -s "$SLOW_CHILD_PID_FILE" ] || fail "fake-slow did not record grandchild PID"
+  child_pid=$(cat "$SLOW_CHILD_PID_FILE")
+  if kill -0 "$child_pid" 2>/dev/null; then
+    kill -9 "$child_pid" 2>/dev/null || true
+    fail "timed-out provider left grandchild PID $child_pid alive"
+  fi
   out=$(cat "$out_file")
   case "$out" in
     *"## Fast (fast)"*"Status: ok"*"## Slow (slow)"*"Status: timed out"*) ;;
