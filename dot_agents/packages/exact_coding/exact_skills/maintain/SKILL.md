@@ -258,9 +258,13 @@ It is named after the audit's start time with no colons or hyphens: the audit
 - The report MUST NOT link to the ledger. It stays one self-contained file, so
   only `reports/` is ever served and the ledgers stay off the network.
 - One section per surfaced finding: its number, a one-line title, a status icon
-  (inline SVG, never an emoji), the problem and its fix in one or two sentences
-  each, a before/after diagram, "Why it cleared the bar" naming the precedent,
-  "If I'm wrong" with the cost and the size of the change, and its choices.
+  (inline SVG, never an emoji), the problem, its fix and the benefit of the fix
+  in one or two sentences each, a before/after diagram, "Why it cleared the bar"
+  naming the precedent, "If I'm wrong" with the cost and the size of the change,
+  and its choices.
+- The benefit is what the codebase or its maintainers gain once the fix lands
+  (one place to change, less code to read, a faster test), as concrete as the
+  code shows. It is what the user weighs against "If I'm wrong".
 - The choices are native radio buttons, with none selected at first: `do` (or
   one per lettered alternative: `do 3a`, `do 3b`) and `skip`. Selecting `skip`
   shows a text field for an optional reason.
@@ -277,9 +281,10 @@ It is named after the audit's start time with no colons or hyphens: the audit
   stays open.
 - The page sends nothing and stores nothing. The pasted line is the only record
   of a choice, so the report stays a static file.
-- The problem and the fix are written in ASD-STE100 (Simplified Technical
-  English), so the user reads each one once and cannot misread it. A
-  needs-your-call finding writes each lettered alternative the same way.
+- The problem, the fix and the benefit are written in ASD-STE100 (Simplified
+  Technical English), so the user reads each one once and cannot misread it. A
+  needs-your-call finding writes each lettered alternative the same way, with
+  its own benefit when the alternatives' benefits differ.
 - A needs-your-call finding shows its alternatives lettered (3a, 3b).
 - A map of the changed area, with the findings pinned on it, heads the report
   only when the audit spans enough modules to need one.
@@ -290,7 +295,7 @@ Two skills are hidden from agents, so they never appear in the skill list and
 MUST be read as files (relative to this skill's directory):
 
 - Before writing the report, read `../asd-ste100/SKILL.md`. It says how the
-  problem and the fix are worded.
+  problem, the fix and the benefit are worded.
 - Before serving, read `../multi-media-report/SKILL.md`. It says how a page
   reaches the user from this machine.
 
