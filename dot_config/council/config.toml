@@ -1,0 +1,39 @@
+[providers.claude]
+label = "Claude Opus"
+command = "claude"
+args = [
+  "--print",
+  "--permission-mode",
+  "plan",
+  "--no-session-persistence",
+  "--model",
+  "opus",
+  "--effort",
+  "high",
+]
+prompt_mode = "stdin"
+
+[providers.gemini]
+label = "Gemini"
+command = "agy"
+args = [
+  "--mode",
+  "plan",
+  "--disable-slash-commands",
+  "--model",
+  "gemini-4-neon-high",
+]
+prompt_flag = "--print"
+
+[providers.gpt]
+label = "GPT"
+command = "pi"
+args = [
+  "--print",
+  "--no-session",
+  "--tools",
+  "read,grep,find,ls",
+  "--model",
+  "openai-codex/gpt-6.3-astra:high",
+]
+prompt_mode = "arg"
