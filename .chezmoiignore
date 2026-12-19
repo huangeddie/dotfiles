@@ -16,3 +16,7 @@ Library/LaunchAgents
 .local/bin/bat
 .config/systemd
 {{ end }}
+{{ if and (eq .chezmoi.os "linux") (not (lookPath "tailscale")) }}
+.config/systemd/user/rex.service.d
+.config/systemd/user/rex.socket.d
+{{ end }}
