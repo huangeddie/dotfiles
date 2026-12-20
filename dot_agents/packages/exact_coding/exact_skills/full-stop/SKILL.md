@@ -5,36 +5,34 @@ description: Use when the user says 'full stop', even as a closing "Full stop." 
 
 # Full Stop
 
-Take the task end-to-end until the change request is ready for the user to
-merge — and **stop at the gate**. Never merge it.
+Take the task end-to-end **locally** until the branch/worktree is clean,
+rebased, proved, and ready for the user to merge — and **stop at the gate**.
+Never merge, push, or open a PR unless explicitly asked.
 
-## Version control and forge
+## Version control
 
 Detect the version control system before acting:
 
-- **Jujutsu** (a `.jj` directory exists, even when colocated with Git): fetch
-  with `jj git fetch`, rebase with `jj rebase -b <change> -d 'trunk()'`, and
-  push with `jj git push` (refuses to overwrite a moved remote bookmark).
-- **Git**: fetch with `git fetch`, rebase with `git rebase`, and push with
-  `git push --force-with-lease`.
+- **Jujutsu** (a `.jj` directory exists, even when colocated with Git): rebase
+  locally onto `'trunk()'` with `jj rebase -b <change> -d 'trunk()'`.
+- **Git**: determine the local base branch (if `git config --get "branch.<branch>.wt"`
+  succeeds, use its recorded `base`; otherwise use local `main` or `master`) and
+  rebase locally with `git rebase <base>`.
 
-A "change request" is the forge's unit of review: a GitHub or Forgejo pull
-request, a GitLab merge request, and so on. Use the repo's forge CLI (for
-example `gh`, `glab`, `tea`).
+Work locally by default. Do **not** push branches or open pull/merge requests
+unless the user explicitly asks for them.
 
 ## Permissions and guardrails
 
-- You MAY commit, push, rebase, and force-push with lease protection on this
-  task's branch/bookmark.
+- You MAY commit and rebase locally on this task's branch/bookmark.
 - You MAY run direct proof and verification without asking first (tests, app,
-  dev server, browser, device), overriding ask-first test rules.
-- **NEVER merge**, enable auto-merge, enter a merge queue, push to the default
-  branch, or delegate merging — even if the prompt also says "make sure this
-  lands cleanly", "ship it", or "ready to land". **"Full stop" always overrides
-  implied merge language.**
-- Disable any existing auto-merge (e.g. `gh pr merge <n> --disable-auto`) and
-  remove the change request from any merge queue **before starting** and
-  **before each push**.
+  dev server, browser, device), overriding ask-first test rules (not repo rules
+  on *how* to test or what permanent tests to keep).
+- **NEVER merge** into the base/default branch, **NEVER push** to a remote,
+  **NEVER open a PR/change request**, and **NEVER run `clean-merge` or close
+  the pane** — even if the prompt also says "make sure this lands cleanly",
+  "ship it", or "ready to land". **"Full stop" always overrides implied merge
+  or push language.**
 
 ## Steps
 
@@ -43,65 +41,38 @@ example `gh`, `glab`, `tea`).
 2. **Prove it:** Verify every change directly (repro before/after, repo checks,
    or running the app for UI/runtime work). Delete temporary repro tests unless
    they clear the repo's testing bar.
-3. **Open the change request:** Fetch and rebase onto the latest default branch,
-   then open a ready (non-draft) change request with:
-   - a concise problem/fix summary,
-   - a `Verification` note (`Tests kept: none` is fine when no permanent test
-     was added), and
-   - your model/harness attribution line.
-   Attach screenshots when they help and you can upload them.
-4. **Monitor CI and reviews to ready:**
-   - Watch checks using the forge CLI (e.g. `gh pr checks <n> --watch`) or a
-     harness-native timer/scheduler — **never** write raw `sleep` polling loops.
-   - Act only on checks and comments newer than your latest push.
-   - Verify every bot or reviewer finding against the actual code before editing
-     anything, and separate real bugs from CI flakes.
-   - Do not wait for or gate readiness on advisory-only review bots (such as
-     CodeRabbit); fix real bugs they catch, and dismiss false positives or
-     out-of-scope nits with a clear written reason before resolving the thread.
-   - Prove every fix before pushing. Keep the change small: if review-driven
-     edits start growing the diff meaningfully, **stop immediately and check
-     with the user**.
-   - Fetch the default branch and check whether the change request is `BEHIND`,
-     `DIRTY`, or overlapped by new base commits; if so, rebase and re-verify.
-5. **Stop at the gate:** Confirm live on the forge that:
-   - the change request is open and unmerged,
-   - it is up to date with the base branch and mergeable,
-   - it is not draft and does not have a `WIP:` title prefix,
-   - auto-merge is disabled and it is not in a merge queue,
-   - all required checks are green on the latest head, and
-   - review bots and human requests are resolved.
-   Stop watching and hand off.
+3. **Audit and rebase locally:**
+   - Review your diff for bugs, leftover debug artifacts, and scope creep; keep
+     the change minimal.
+   - Check the local base branch for new commits; if behind or conflicting,
+     rebase onto the latest local base and re-run proof.
+4. **Stop at the gate:** Confirm locally that:
+   - the working tree is clean and all intended changes are committed on the
+     feature branch/bookmark,
+   - the branch is up to date with the local base branch and merges cleanly
+     without conflicts, and
+   - all direct proof and relevant checks pass on the latest commit.
+   Hand off without merging, pushing, opening a PR, or closing the pane.
 
-## WIP on pushback
+## On pushback
 
-If the change request is already open and the user pushes back in any way
-(disagrees, asks for changes, or questions any part of the diff), mark it WIP
-**immediately — before investigating or editing code**:
-
-1. Check live forge state; if already merged or closed, stop and report
-   immediately.
-2. Convert to draft (e.g. `gh pr ready <n> --undo`) **and** prefix the title
-   with `WIP:` (e.g. `gh pr edit <n> --title "WIP: <title>"`).
-3. Confirm auto-merge is off and the change request is not in a merge queue.
-4. Keep draft + `WIP:` while iterating or if handing back unresolved. Once
-   resolved, proved, and pushed, remove the `WIP:` prefix and mark ready
-   (e.g. `gh pr ready <n>`) so CI and bots run on the final head before stopping
-   at the gate.
+If the user pushes back in any way (disagrees, asks for changes, or questions
+any part of the diff), stay on the feature branch (do not merge or push),
+investigate and iterate locally, re-prove every fix, and re-confirm the gate
+before handing back.
 
 ## Handoff and blockers
 
 Always include every item below in your handoff report:
 
-- **Change request link**
+- **Branch & base** (and worktree path if in a worktree)
 - **Head SHA / change ID**
-- **Readiness state:** `ready` / `waiting on human approval` / `blocked`
-- **Proof:** direct verification and checks run on the final head
-- **Review outcome:** summary of bot/human findings fixed or dismissed
+- **Readiness state:** `ready` / `blocked`
+- **Proof:** direct verification and checks run on the final commit
 - **Risks:** remaining risks or follow-ups (or `none`)
-- **Gate confirmation:** explicit statement that the change request is **open**,
-  **unmerged**, auto-merge is **off**, and whether it is **draft/`WIP:`**
+- **Gate confirmation:** explicit statement that the branch is **unmerged**,
+  **unpushed**, clean, and ready to merge locally (for example via
+  `clean-merge`)
 
-If blocked (cannot prove the change, ambiguous goal, obsolete change request,
-or out-of-scope action), stop watching and ask the user with concrete options
-(recommendation first).
+If blocked (cannot prove the change, ambiguous goal, or out-of-scope action),
+stop and ask the user with concrete options (recommendation first).
