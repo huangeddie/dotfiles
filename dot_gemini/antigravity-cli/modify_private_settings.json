@@ -1,3 +1,11 @@
 {{- /* chezmoi:modify-template */ -}}
 {{- /* Merge into agy's own settings so its local writes (model, trustedWorkspaces) survive. */ -}}
-{{ fromJson (default "{}" .chezmoi.stdin) | setValueAtPath "toolPermission" "always-proceed" | toPrettyJson "  " }}
+{{- $settings := fromJson (default "{}" .chezmoi.stdin) -}}
+{{- $existing := default (list) (get $settings "trustedWorkspaces") -}}
+{{- $defaults := list
+  (joinPath .chezmoi.homeDir ".local/share/chezmoi")
+  (joinPath .chezmoi.homeDir "GitHub")
+  (joinPath .chezmoi.homeDir ".cache/wt")
+-}}
+{{- $trusted := concat $existing $defaults | uniq -}}
+{{ $settings | setValueAtPath "toolPermission" "always-proceed" | setValueAtPath "trustedWorkspaces" $trusted | toPrettyJson "  " }}
