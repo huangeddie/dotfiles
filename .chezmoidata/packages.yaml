@@ -89,6 +89,12 @@ packages:
           install: |-
             curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh
         order: 30
+      linux:
+        custom:
+          executable: "codex"
+          install: |-
+            curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh
+        order: 120
   codexbar:
     role: personal
     install:

@@ -106,7 +106,7 @@ JSON
 chezmoi --config "$empty_config" --source "$execution_source" --override-data "$execution_linux" \
   execute-template -f "$execution_source/run_onchange_before_linux-install-packages.sh.tmpl" >"$test_dir/execution.sh"
 bash -n "$test_dir/execution.sh"
-if grep -Eq 'alexpasmantier\.github\.io|ajeetdsouza/zoxide|herdr\.dev/install|tailscale\.com/install|bun\.com/install|sh\.rustup\.rs' "$test_dir/execution.sh"; then
+if grep -Eq 'alexpasmantier\.github\.io|ajeetdsouza/zoxide|herdr\.dev/install|tailscale\.com/install|bun\.com/install|sh\.rustup\.rs|chatgpt\.com/codex/install\.sh' "$test_dir/execution.sh"; then
   echo "production custom installer in execution script" >&2; exit 1
 fi
 supported_bash=
