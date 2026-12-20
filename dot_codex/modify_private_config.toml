@@ -1,3 +1,6 @@
 {{- /* chezmoi:modify-template */ -}}
 {{- /* Merge into Codex config so its local writes (model, projects, hooks, tui) survive. */ -}}
-{{- fromToml .chezmoi.stdin | setValueAtPath "approval_policy" "never" | setValueAtPath "sandbox_mode" "danger-full-access" | toToml -}}
+{{- $config := fromToml (default "" .chezmoi.stdin) -}}
+{{- $features := default (dict) (get $config "features") -}}
+{{- $features = set $features "daemon_auto_start" false -}}
+{{- $config | setValueAtPath "approval_policy" "never" | setValueAtPath "sandbox_mode" "danger-full-access" | setValueAtPath "features" $features | toToml -}}
