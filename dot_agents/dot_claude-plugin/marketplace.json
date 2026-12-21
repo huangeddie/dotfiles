@@ -5,11 +5,6 @@
   },
   "plugins": [
     {
-      "name": "assistant",
-      "source": "./packages/assistant",
-      "description": "Personal assistant skills and notes."
-    },
-    {
       "name": "coding",
       "source": "./packages/coding",
       "description": "Universal set of coding skills and prompts."
