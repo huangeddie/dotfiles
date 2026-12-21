@@ -8,6 +8,8 @@ suggest third-party libraries when applicable.
 Use capitalized keywords MUST, MUST NOT, SHOULD, and MAY are used as described
 in RFC 2119 and RFC 8174.
 
+You MUST NOT update any AGENTS.md files without explicit user approval.
+
 ## Naming
 
 When naming files, avoid redundant terms to its project-relative file path. For
