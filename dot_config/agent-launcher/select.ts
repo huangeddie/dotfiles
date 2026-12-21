@@ -1,6 +1,6 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 export interface ModelConfig {
   name: string;
@@ -13,6 +13,8 @@ export interface HarnessConfig {
   modelFlag: string;
   promptFlag?: string;
   effortFlag?: string;
+  trustSettingsFlag?: string;
+  trustedRoots?: string[];
   models: ModelConfig[];
 }
 
@@ -31,6 +33,9 @@ export interface ParsedArgs {
 export interface SelectorDeps {
   which: (command: string) => string | null;
   rng: () => number;
+  cwd?: string;
+  homeDir?: string;
+  realpath?: (path: string) => string;
 }
 
 export class UsageError extends Error {
@@ -70,6 +75,8 @@ const ALLOWED_HARNESS_KEYS = new Set([
   "model_flag",
   "prompt_flag",
   "effort_flag",
+  "trust_settings_flag",
+  "trusted_roots",
   "models",
   // Read by agent-fork, not by the launcher.
   "fork_args",
@@ -157,6 +164,32 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
         ? undefined
         : requireNonEmptyString(raw.effort_flag, `harnesses.${name}.effort_flag`);
 
+    const trustSettingsFlag =
+      raw.trust_settings_flag === undefined
+        ? undefined
+        : requireNonEmptyString(raw.trust_settings_flag, `harnesses.${name}.trust_settings_flag`);
+
+    let trustedRoots: string[] | undefined;
+    if (raw.trusted_roots !== undefined) {
+      if (!Array.isArray(raw.trusted_roots) || raw.trusted_roots.length === 0) {
+        throw new Error(`Invalid config: harnesses.${name}.trusted_roots must be a non-empty array`);
+      }
+      trustedRoots = raw.trusted_roots.map((item, idx) =>
+        requireNonEmptyString(item, `harnesses.${name}.trusted_roots[${idx}]`),
+      );
+    }
+
+    if (trustedRoots !== undefined && trustSettingsFlag === undefined) {
+      throw new Error(
+        `Invalid config: harnesses.${name}.trusted_roots requires trust_settings_flag`,
+      );
+    }
+    if (trustSettingsFlag !== undefined && trustedRoots === undefined) {
+      throw new Error(
+        `Invalid config: harnesses.${name}.trust_settings_flag requires trusted_roots`,
+      );
+    }
+
     if (!Array.isArray(raw.models) || raw.models.length === 0) {
       throw new Error(`Invalid config: harnesses.${name}.models must be a non-empty array`);
     }
@@ -165,7 +198,7 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
       parseModel(item, `harnesses.${name}.models[${idx}]`, effortFlag),
     );
 
-    return {
+    const harness: HarnessConfig = {
       name,
       command,
       modelFlag,
@@ -173,6 +206,11 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
       effortFlag,
       models,
     };
+    if (trustSettingsFlag !== undefined && trustedRoots !== undefined) {
+      harness.trustSettingsFlag = trustSettingsFlag;
+      harness.trustedRoots = trustedRoots;
+    }
+    return harness;
   });
 }
 
@@ -221,6 +259,46 @@ function pickUniform<T>(items: T[], rng: () => number): T {
   return items[index]!;
 }
 
+function expandHome(path: string, homeDir: string): string {
+  if (path === "~") {
+    return homeDir;
+  }
+  if (path.startsWith("~/")) {
+    return join(homeDir, path.slice(2));
+  }
+  return path;
+}
+
+function canonicalizePath(path: string, realpathFn: (p: string) => string): string {
+  const resolved = resolve(path);
+  try {
+    return realpathFn(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function resolveTrustedCwd(
+  harness: HarnessConfig,
+  deps: SelectorDeps,
+): string | undefined {
+  if (!harness.trustSettingsFlag || !harness.trustedRoots || !deps.cwd) {
+    return undefined;
+  }
+  const homeDir = deps.homeDir ?? homedir();
+  const realpathFn = deps.realpath ?? realpathSync;
+  const canonicalCwd = canonicalizePath(deps.cwd, realpathFn);
+
+  for (const root of harness.trustedRoots) {
+    const canonicalRoot = canonicalizePath(expandHome(root, homeDir), realpathFn);
+    const rel = relative(canonicalRoot, canonicalCwd);
+    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+      return canonicalCwd;
+    }
+  }
+  return undefined;
+}
+
 export function selectAgent(
   harnesses: HarnessConfig[],
   prompt: string | undefined,
@@ -237,6 +315,14 @@ export function selectAgent(
   const argv = [harness.command, harness.modelFlag, model.name];
   if (harness.effortFlag !== undefined && model.effort !== undefined) {
     argv.push(harness.effortFlag, model.effort);
+  }
+
+  const trustedCwd = resolveTrustedCwd(harness, deps);
+  if (trustedCwd !== undefined && harness.trustSettingsFlag !== undefined) {
+    argv.push(
+      harness.trustSettingsFlag,
+      JSON.stringify({ trustedWorkspaces: [trustedCwd] }),
+    );
   }
 
   if (prompt !== undefined) {
@@ -308,6 +394,9 @@ if (import.meta.main) {
     const selection = selectAgent(harnesses, parsed.prompt, {
       which: command => Bun.which(command),
       rng: Math.random,
+      cwd: process.cwd(),
+      homeDir: homedir(),
+      realpath: realpathSync,
     });
 
     if (parsed.mode === "dry-run") {

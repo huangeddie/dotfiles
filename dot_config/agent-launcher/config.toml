@@ -2,6 +2,12 @@
 command = "agy"
 model_flag = "--model"
 prompt_flag = "-i"
+trust_settings_flag = "--settings"
+trusted_roots = [
+  "~/.local/share/chezmoi",
+  "~/GitHub",
+  "~/.cache/wt",
+]
 models = [
   "gemini-4-neon-high",
 ]

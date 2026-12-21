@@ -71,6 +71,12 @@ describe("parseConfig", () => {
 
     expect([...byName.keys()]).toEqual(["agy", "claude", "pi"]);
     expect(byName.get("agy")?.promptFlag).toBe("-i");
+    expect(byName.get("agy")?.trustSettingsFlag).toBe("--settings");
+    expect(byName.get("agy")?.trustedRoots).toEqual([
+      "~/.local/share/chezmoi",
+      "~/GitHub",
+      "~/.cache/wt",
+    ]);
     expect(byName.get("agy")?.models.length).toBeGreaterThan(0);
     expect(byName.get("claude")?.promptFlag).toBeUndefined();
     expect(byName.get("claude")?.models.length).toBeGreaterThan(0);
@@ -186,6 +192,56 @@ models = ["m"]
         models = ["gemini"]
       `),
     ).toThrow(/agy.*unknown.*promptFlag/i);
+  });
+
+  test("parses and validates trust_settings_flag and trusted_roots", () => {
+    const [harness] = parseConfig(`
+      [harnesses.agy]
+      command = "agy"
+      trust_settings_flag = "--settings"
+      trusted_roots = ["~/GitHub", "~/.cache/wt"]
+      models = ["gemini"]
+    `);
+    expect(harness?.trustSettingsFlag).toBe("--settings");
+    expect(harness?.trustedRoots).toEqual(["~/GitHub", "~/.cache/wt"]);
+
+    expect(() =>
+      parseConfig(`
+        [harnesses.agy]
+        command = "agy"
+        trusted_roots = ["~/GitHub"]
+        models = ["gemini"]
+      `),
+    ).toThrow(/trust_settings_flag/i);
+
+    expect(() =>
+      parseConfig(`
+        [harnesses.agy]
+        command = "agy"
+        trust_settings_flag = "--settings"
+        models = ["gemini"]
+      `),
+    ).toThrow(/trusted_roots/i);
+
+    expect(() =>
+      parseConfig(`
+        [harnesses.agy]
+        command = "agy"
+        trust_settings_flag = "--settings"
+        trusted_roots = []
+        models = ["gemini"]
+      `),
+    ).toThrow(/trusted_roots/i);
+
+    expect(() =>
+      parseConfig(`
+        [harnesses.agy]
+        command = "agy"
+        trust_settings_flag = "--settings"
+        trusted_roots = ["~/GitHub", "  "]
+        models = ["gemini"]
+      `),
+    ).toThrow(/trusted_roots/i);
   });
 });
 
@@ -320,6 +376,77 @@ describe("selectAgent", () => {
       rng: sequenceRng([0, 0.5]),
     });
     expect(dashPositionalPrompt.argv).toEqual(["claude", "--model", "opus", "--", "-fix\nline 2"]);
+  });
+
+  test("adds session-only trustedWorkspaces settings only when cwd is inside a trusted root", () => {
+    const agyTrusted: HarnessConfig[] = [
+      {
+        name: "agy",
+        command: "agy",
+        modelFlag: "--model",
+        promptFlag: "-i",
+        trustSettingsFlag: "--settings",
+        trustedRoots: ["~/.cache/wt", "~/GitHub"],
+        models: [{ name: "gemini-4-neon-high" }],
+      },
+    ];
+
+    const insideWorktree = selectAgent(agyTrusted, "start", {
+      which: fakeWhich(["agy"]),
+      rng: sequenceRng([0, 0]),
+      homeDir: "/Users/eddie",
+      cwd: "/Users/eddie/.cache/wt/my-feature",
+      realpath: path => path,
+    });
+    expect(insideWorktree.argv).toEqual([
+      "agy",
+      "--model",
+      "gemini-4-neon-high",
+      "--settings",
+      '{"trustedWorkspaces":["/Users/eddie/.cache/wt/my-feature"]}',
+      "-i",
+      "start",
+    ]);
+
+    const exactRoot = selectAgent(agyTrusted, undefined, {
+      which: fakeWhich(["agy"]),
+      rng: sequenceRng([0, 0]),
+      homeDir: "/Users/eddie",
+      cwd: "/Users/eddie/GitHub",
+      realpath: path => path,
+    });
+    expect(exactRoot.argv).toEqual([
+      "agy",
+      "--model",
+      "gemini-4-neon-high",
+      "--settings",
+      '{"trustedWorkspaces":["/Users/eddie/GitHub"]}',
+    ]);
+
+    const siblingPrefixTrap = selectAgent(agyTrusted, undefined, {
+      which: fakeWhich(["agy"]),
+      rng: sequenceRng([0, 0]),
+      homeDir: "/Users/eddie",
+      cwd: "/Users/eddie/GitHub-untrusted/repo",
+      realpath: path => path,
+    });
+    expect(siblingPrefixTrap.argv).toEqual(["agy", "--model", "gemini-4-neon-high"]);
+
+    const viaSymlink = selectAgent(agyTrusted, undefined, {
+      which: fakeWhich(["agy"]),
+      rng: sequenceRng([0, 0]),
+      homeDir: "/Users/eddie",
+      cwd: "/tmp/link-to-wt",
+      realpath: path =>
+        path === "/tmp/link-to-wt" ? "/Users/eddie/.cache/wt/real-branch" : path,
+    });
+    expect(viaSymlink.argv).toEqual([
+      "agy",
+      "--model",
+      "gemini-4-neon-high",
+      "--settings",
+      '{"trustedWorkspaces":["/Users/eddie/.cache/wt/real-branch"]}',
+    ]);
   });
 });
 
