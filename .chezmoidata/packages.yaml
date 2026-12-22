@@ -309,6 +309,11 @@ packages:
         bun: "@earendil-works/pi-coding-agent"
       linux:
         bun: "@earendil-works/pi-coding-agent"
+  postgresql:
+    role: base
+    install:
+      darwin:
+        brew: "postgresql@17"
   prettier:
     role: base
     install:
