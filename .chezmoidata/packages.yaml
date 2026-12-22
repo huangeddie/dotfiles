@@ -310,7 +310,7 @@ packages:
       linux:
         bun: "@earendil-works/pi-coding-agent"
   postgresql:
-    role: base
+    role: personal
     install:
       darwin:
         brew: "postgresql@17"
