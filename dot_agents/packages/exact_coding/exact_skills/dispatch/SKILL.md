@@ -26,13 +26,14 @@ edit tasks. Each dispatched agent owns its own task from there.
 
 ## 1. Get the selection from the user
 
-The user MUST say which tasks to work on. Examples:
+The user MAY say which tasks to work on. Examples:
 
 - A priority threshold: "p3 and higher" means p1, p2 and p3.
 - A section: "everything in UI".
 - Named tasks, labels, or ID
 
-If the request names no selection, ask for one. Do not assume "all tasks".
+If the request names no selection, assume all "open" tasks. Do not assume "all
+tasks".
 
 Also be mindful of tasks already marked `in-progress` or _existing_ agent
 sessions that may already be working on some of these tasks. Proactively suggest
