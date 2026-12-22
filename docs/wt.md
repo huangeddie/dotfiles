@@ -48,9 +48,10 @@ wt merge feature
   still use exact branch names. Git hooks run by `git worktree add` (such as
   `post-checkout`) stream their output to stderr as they run.
 - `list` (alias `ls`) prints vertically aligned branch, disk usage, and path
-  columns. Disk usage comes from `du -sh` (or `-` when unavailable). It includes
+  columns. Disk usage comes from `du -sk` (or `-` when unavailable). It includes
   the original checkout, unmanaged worktrees, and detached worktrees (labeled
-  `(detached)`). It lists worktrees, not branches without checkouts.
+  `(detached)`). It lists worktrees, not branches without checkouts. A final
+  `total` row sums the known disk usage; `list --all` ends with the same row.
 - `list --all` (`-a`) scans the shared sandbox root (`~/.cache/wt` or
   `$XDG_CACHE_HOME/wt`) to discover every repository with a sandbox there, and
   prints vertically aligned `project`, `branch`, `size`, and `path` columns,

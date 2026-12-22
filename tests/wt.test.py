@@ -8,6 +8,7 @@ from pathlib import Path
 
 script = runpy.run_path(str(Path(__file__).parents[1] / "dot_local/bin/executable_wt"))
 Worktrees, Checkout = script["Worktrees"], script["Checkout"]
+MIB = 1024  # disk usage is measured in kibibytes
 
 
 class Repository:
@@ -30,7 +31,7 @@ class Repository:
         self.sizes = {}
 
     def disk_usage(self, path):
-        return self.sizes.get(path, "-")
+        return self.sizes.get(path)
 
     def last_activity(self, branch):
         return self.activity.get(branch)
@@ -544,13 +545,21 @@ class NavigationTest(unittest.TestCase):
         self.wt = Worktrees(self.repo)
 
     def test_list_includes_original_unmanaged_and_detached_checkouts(self):
-        self.repo.sizes = {"/project": "12M", "/manual worktree": "4.0K"}
+        self.repo.sizes = {"/project": 12 * MIB, "/manual worktree": 4}
         self.assertEqual(self.wt.list(), "\n".join([
             "trunk        12M  /project",
             "feature/a   4.0K  /manual worktree",
             "(detached)     -  /detached checkout",
+            "total        12M",
         ]))
         self.assertEqual(self.repo.events, [])
+
+    def test_list_total_sums_available_disk_usage(self):
+        self.repo.sizes = {"/project": 600 * MIB, "/manual worktree": 936 * MIB}
+        self.assertEqual(self.wt.list().splitlines()[-1], "total       1.5G")
+
+    def test_list_total_is_unavailable_when_no_disk_usage_is_known(self):
+        self.assertEqual(self.wt.list().splitlines()[-1], "total       -")
 
     def test_cd_resolves_original_and_unmanaged_checkout_paths(self):
         self.assertEqual(self.wt.path("trunk"), "/project")
@@ -706,6 +715,14 @@ class ParsingTest(unittest.TestCase):
             Checkout("/gone", prunable=True)])
 
 
+class FormatSizeTest(unittest.TestCase):
+    def test_format_size_scales_kibibytes_like_du_human_readable(self):
+        format_size = script["format_size"]
+        self.assertEqual(
+            [format_size(size) for size in (None, 0, 4, 12 * MIB, 1536 * MIB, 1024 * MIB - 1)],
+            ["-", "0B", "4.0K", "12M", "1.5G", "1.0G"])
+
+
 class FakeCatalog:
     def __init__(self, entries, worktrees_by_entry, sizes=None):
         self._entries = entries
@@ -719,7 +736,7 @@ class FakeCatalog:
         return self._worktrees.get(path)
 
     def disk_usage(self, path):
-        return self._sizes.get(path, "-")
+        return self._sizes.get(path)
 
 
 class ListAllTest(unittest.TestCase):
@@ -743,11 +760,11 @@ class ListAllTest(unittest.TestCase):
             "/cache/wt/a1": alpha,
         }
         sizes = {
-            "/repos/alpha": "1.2G",
-            "/cache/wt/a1": "120M",
-            "/cache/wt/a2": "80M",
-            "/repos/beta": "50M",
-            "/cache/wt/b1": "4.0K",
+            "/repos/alpha": 1200 * MIB,
+            "/cache/wt/a1": 120 * MIB,
+            "/cache/wt/a2": 80 * MIB,
+            "/repos/beta": 50 * MIB,
+            "/cache/wt/b1": 4,
         }
         result = self.list_all(["/cache/wt/b1", "/cache/wt/a2", "/cache/wt/a1"], catalog, sizes)
         self.assertEqual(result, "\n".join([
@@ -757,6 +774,7 @@ class ListAllTest(unittest.TestCase):
             "beta   trunk        50M  /repos/beta",
             "beta   fix         4.0K  /cache/wt/b1",
             "beta   (detached)     -  /manual/detached",
+            "total              1.4G",
         ]))
 
     def test_list_all_preserves_distinct_projects_with_same_directory_name(self):
@@ -767,10 +785,11 @@ class ListAllTest(unittest.TestCase):
             {"/cache/wt/w1": second, "/cache/wt/p1": first},
         )
         self.assertEqual(result, "\n".join([
-            "app  main  -  /personal/app",
-            "app  p1    -  /cache/wt/p1",
-            "app  main  -  /work/app",
-            "app  w1    -  /cache/wt/w1",
+            "app    main  -  /personal/app",
+            "app    p1    -  /cache/wt/p1",
+            "app    main  -  /work/app",
+            "app    w1    -  /cache/wt/w1",
+            "total        -",
         ]))
 
     def test_list_all_skips_unreadable_or_broken_entries(self):
@@ -778,11 +797,12 @@ class ListAllTest(unittest.TestCase):
         result = self.list_all(
             ["/cache/wt/broken", "/cache/wt/empty", "/cache/wt/good"],
             {"/cache/wt/broken": None, "/cache/wt/empty": [], "/cache/wt/good": alpha},
-            {"/repos/alpha": "10M", "/cache/wt/good": "2.0M"},
+            {"/repos/alpha": 10 * MIB, "/cache/wt/good": 2 * MIB},
         )
         self.assertEqual(result, "\n".join([
             "alpha  main   10M  /repos/alpha",
             "alpha  good  2.0M  /cache/wt/good",
+            "total         12M",
         ]))
 
     def test_list_all_returns_empty_string_when_no_projects_exist(self):
