@@ -1,0 +1,19 @@
+{
+  "match_system_appearance": true,
+  "light_chrome_theme": "catppuccin_latte",
+  "dark_chrome_theme": "catppuccin_mocha",
+  "terminal_theme": "follow_chrome",
+  "sidebar_open": true,
+  "vertical_tabs": true,
+  "tabs_by_state": false,
+  "generated_titles": true,
+  "pane_header": "always",
+  "interface": {
+    "tab_icon_count": 3,
+    "tab_icon_color": "always",
+    "tab_icon_tiles": true
+  },
+  "notifications": {
+    "show_working_in_tabs": true
+  }
+}

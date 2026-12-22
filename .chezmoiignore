@@ -13,6 +13,7 @@ Library/Application Support/Mozilla.sccache
 Library/LaunchAgents
 {{ end }}
 {{ if ne .chezmoi.os "linux" }}
+.config/rex-rune/
 .local/bin/bat
 .config/systemd
 {{ end }}

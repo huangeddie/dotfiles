@@ -100,6 +100,11 @@ packages:
     install:
       linux:
         apt: ["curl"]
+  desktop-file-utils:
+    role: base
+    install:
+      linux:
+        apt: ["desktop-file-utils"]
   docker:
     role: personal
     install:
@@ -317,6 +322,8 @@ packages:
     install:
       darwin:
         brew: "openssl@3"
+      linux:
+        apt: ["openssl"]
   pi-coding-agent:
     role: personal
     install:
@@ -341,6 +348,23 @@ packages:
     install:
       darwin:
         brew: "python"
+  rex-rune:
+    role: base
+    install:
+      linux:
+        custom:
+          executable: "rex-rune"
+          # Pin the installer; it verifies the signed release before installing locally.
+          install: |-
+            (
+              version=0.23.1
+              installer=$(mktemp)
+              trap 'rm -f "$installer"' EXIT
+              curl -fsSL --proto '=https' "https://github.com/shuv1337/rex-rune/releases/download/v$version/install.sh" -o "$installer"
+              echo "b8716ecb3b27fb658488fc38e9bd402bf7f8eb6ef8839c0a2850aba466a5639c  $installer" | sha256sum -c -
+              sh "$installer" --version "$version"
+            )
+        order: 35
   ripgrep:
     role: base
     install:

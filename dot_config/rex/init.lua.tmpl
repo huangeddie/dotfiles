@@ -119,33 +119,45 @@ local function popup(key, name, command)
   rex.bind("ctrl+alt+" .. key, action)
 end
 
-popup("v", "vcs", function(ctx)
-  local process = assert(rex.call("com.superlogical.terminal.process", {
-    session_id = ctx.session_id, block_id = ctx.block_id, args = {},
-  }))
-  local cwd = process.foreground and process.foreground.cwd
-  if not cwd or cwd == "" then
-    error("Cannot determine the focused pane's directory")
-  end
-  -- An explicit cd avoids Rex's fallback to HOME for a stale workspace. With
-  -- several splits, restore the opener only while this client still owns focus.
-  return { "bash", "-c", [=[
-    cd -- "$1" || exit 1
-    vcsui
-    status=$?
-    if rex --autostart=false session inspect "$REX_SESSION" --json |
-        jq -e --arg popup "$REX_BLOCK" --arg client "$REX_POPUP_CLIENT" --arg origin "$2" '
-          .active_window_id as $active | .windows[] |
-          select(.window_id == $active and .focused_block_id == $popup) |
-          [.layers[].blocks[]] | any(.block_id == $popup and .owner == $client) and any(.block_id == $origin)
-        ' >/dev/null; then
-      rex --autostart=false focus -s "$REX_SESSION" "$2"
-    fi
-    exit "$status"
-  ]=], "vcs", cwd, ctx.block_id }
-end)
+local function focused_cwd_popup(key, name, tool)
+  popup(key, name, function(ctx)
+    local process = assert(rex.call("com.superlogical.terminal.process", {
+      session_id = ctx.session_id, block_id = ctx.block_id, args = {},
+    }))
+    local cwd = process.foreground and process.foreground.cwd
+    if not cwd or cwd == "" then
+      error("Cannot determine the focused pane's directory")
+    end
+    -- An explicit cd avoids Rex's fallback to HOME for a stale workspace. With
+    -- several splits, restore the opener only while this client still owns focus.
+    local cmd = { "bash", "-c", [=[
+      cd -- "$1" || exit 1
+      origin="$2"
+      shift 2
+      "$@"
+      status=$?
+      if rex --autostart=false session inspect "$REX_SESSION" --json |
+          jq -e --arg popup "$REX_BLOCK" --arg client "$REX_POPUP_CLIENT" --arg origin "$origin" '
+            .active_window_id as $active | .windows[] |
+            select(.window_id == $active and .focused_block_id == $popup) |
+            [.layers[].blocks[]] | any(.block_id == $popup and .owner == $client) and any(.block_id == $origin)
+          ' >/dev/null; then
+        rex --autostart=false focus -s "$REX_SESSION" "$origin"
+      fi
+      exit "$status"
+    ]=], name, cwd, ctx.block_id }
+    for _, arg in ipairs(tool) do
+      table.insert(cmd, arg)
+    end
+    return cmd
+  end)
+end
+
+focused_cwd_popup("v", "vcs", { "vcsui" })
+focused_cwd_popup("d", "diff", { "hunk", "show" })
 
 {{- if has "personal" (get . "machineRoles" | default list) }}
+popup("t", "todoist", { "tv", "todoist", "--exact" })
 
 -- Remote hosts
 rex.host({
