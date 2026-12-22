@@ -95,13 +95,6 @@ packages:
           install: |-
             curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh
         order: 120
-  codexbar:
-    role: personal
-    install:
-      darwin:
-        cask: "codexbar"
-        tap: "steipete/tap"
-        trusted: true
   curl:
     role: base
     install:
