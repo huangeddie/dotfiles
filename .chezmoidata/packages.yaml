@@ -100,6 +100,21 @@ packages:
     install:
       linux:
         apt: ["curl"]
+  docker:
+    role: personal
+    install:
+      darwin:
+        brew: "docker"
+  docker-buildx:
+    role: personal
+    install:
+      darwin:
+        brew: "docker-buildx"
+  docker-credential-helper:
+    role: personal
+    install:
+      darwin:
+        brew: "docker-credential-helper"
   fd:
     role: base
     install:
