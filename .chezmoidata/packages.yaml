@@ -277,6 +277,12 @@ packages:
     install:
       darwin:
         brew: "libyaml"
+  minisign:
+    role: base
+    install:
+      linux:
+        # Required by the OpenLogi custom installer to verify release signatures.
+        apt: ["minisign"]
   mise:
     role: personal
     install:
@@ -328,6 +334,22 @@ packages:
         bun: "obsidian-headless"
       linux:
         bun: "obsidian-headless"
+  openlogi:
+    role: base
+    install:
+      darwin:
+        cask: "openlogi"
+      linux:
+        custom:
+          executable: "openlogi"
+          install: |-
+            (
+              installer=$(mktemp)
+              trap 'rm -f "$installer"' EXIT
+              curl -fsSL --proto '=https' https://raw.githubusercontent.com/AprilNEA/OpenLogi/master/packaging/linux/install.sh -o "$installer"
+              sh "$installer"
+            )
+        order: 115
   openssh-server:
     role: base
     install:
