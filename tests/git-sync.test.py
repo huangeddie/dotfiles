@@ -3,6 +3,7 @@ import io
 import json
 import runpy
 import subprocess
+import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 import unittest
 from pathlib import Path
@@ -19,6 +20,18 @@ class ReceiverTest(unittest.TestCase):
 
     def test_unknown_exit_is_reported_as_failure(self):
         self.assertIn("failed", script["result"](127))
+
+    def test_receiver_finds_chezmoi_in_local_bin_when_path_omits_it(self):
+        with tempfile.TemporaryDirectory() as home:
+            fake = Path(home, ".local/bin/chezmoi")
+            fake.parent.mkdir(parents=True)
+            fake.write_text("#!/bin/sh\necho /missing-checkout\n")
+            fake.chmod(0o755)
+            command = script["update_command"]("", "main", "a" * 40, apply_args=["--no-tty"])
+            proc = subprocess.run(command, env={"HOME": home, "PATH": "/usr/bin:/bin"},
+                                  capture_output=True)
+        # Getting as far as the checkout chezmoi named proves it was found.
+        self.assertEqual(script["result"](proc.returncode), "skipped: missing checkout")
 
 
 class FakeCommands:

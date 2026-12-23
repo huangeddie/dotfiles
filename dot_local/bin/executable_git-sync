@@ -12,6 +12,8 @@ from pathlib import Path
 # for czsync; peers need chezmoi but not this helper installed.
 RECEIVER = r"""
 export GIT_TERMINAL_PROMPT=0
+# Rex jobs skip .bashrc, which is what adds per-user installs of chezmoi.
+export PATH="$HOME/.local/bin:$PATH"
 source_path="$HOME/$1"
 branch=$2
 sha=$3
