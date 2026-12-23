@@ -124,11 +124,11 @@ class SyncTest(unittest.TestCase):
         self.assertIn("cleanup", self.output.getvalue())
         self.assertEqual(fake.sessions_removed, [])
 
-    def test_attached_app_keeps_its_session(self):
+    def test_empty_session_is_removed_even_with_rex_app_attached(self):
         fake = FakeCommands()
         fake.clients.append({"info": {"kind": "app"}})
         self.assertEqual(self.run_sync(fake), 0)
-        self.assertEqual(fake.sessions_removed, [])
+        self.assertEqual(fake.sessions_removed, ["s"])
 
     def test_new_window_in_job_session_is_preserved(self):
         fake = FakeCommands()

@@ -87,11 +87,8 @@ def update_host(run, label, local_id, command):
         remote("block", "close", "-s", session, block)
         # Closing the last block leaves an empty session on Rex.
         remaining = remote("session", "inspect", session, "--json")
-        # The inspect command itself appears as a connected CLI client.
-        clients = remaining.get("clients") or []
-        if not remaining.get("windows") and all(
-            client.get("info", {}).get("kind") == "cli" for client in clients
-        ):
+        # Rex apps can attach to every session, even when no windows remain.
+        if not remaining.get("windows"):
             remote("kill", session)
         return code in (0, 10), message
     except subprocess.CalledProcessError as error:
