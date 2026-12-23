@@ -19,7 +19,6 @@ effort_flag = "--effort"
 # agent-fork: fork the latest session of the folder into a new session.
 fork_args = ["--continue", "--fork-session"]
 models = [
-  { name = "fable", effort = "medium" },
   { name = "opus", effort = "high" },
 ]
 
