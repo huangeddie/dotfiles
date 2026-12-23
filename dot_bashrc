@@ -3,9 +3,28 @@
 
 # Terminals like Rex set TERM=xterm-rex, which skel's *-256color check misses;
 # force_color_prompt makes skel probe color support via tput instead.
-if [ -n "$BASH_VERSION" ] && [ -f /etc/skel/.bashrc ]; then
+if [ -n "${BASH_VERSION:-}" ] && [ -f /etc/skel/.bashrc ]; then
   force_color_prompt=yes
   source /etc/skel/.bashrc
+elif [ -n "${BASH_VERSION:-}" ] || [ -n "${ZSH_VERSION:-}" ]; then
+  _color_prompt=no
+  if [ "${TERM:-dumb}" != dumb ] && { [ -n "${COLORTERM:-}" ] || tput setaf 1 >/dev/null 2>&1; }; then
+    _color_prompt=yes
+  fi
+  if [ -n "${ZSH_VERSION:-}" ]; then
+    if [ "$_color_prompt" = yes ]; then
+      PS1='%B%F{green}%n@%m%f%b:%B%F{blue}%~%f%b%# '
+    else
+      PS1='%n@%m:%~%# '
+    fi
+  else
+    if [ "$_color_prompt" = yes ]; then
+      PS1='\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
+    else
+      PS1='\u@\h:\w\$ '
+    fi
+  fi
+  unset _color_prompt
 fi
 
 export EDITOR=nvim
