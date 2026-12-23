@@ -180,6 +180,22 @@ packages:
     install:
       linux:
         apt: ["golang-go"]
+  google-chrome:
+    role: personal
+    install:
+      linux:
+        custom:
+          executable: "google-chrome-stable"
+          install: |-
+            (
+              deb=$(mktemp --suffix=.deb)
+              trap 'rm -f "$deb"' EXIT
+              curl -fsSL --proto '=https' https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o "$deb"
+              chmod 644 "$deb"
+              sudo apt-get update
+              sudo apt-get install -y "$deb"
+            )
+        order: 130
   herdr:
     role: base
     install:

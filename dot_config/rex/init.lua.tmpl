@@ -158,10 +158,35 @@ focused_cwd_popup("d", "diff", { "hunk", "show" })
 
 {{- if has "personal" (get . "machineRoles" | default list) }}
 popup("t", "todoist", { "tv", "todoist", "--exact" })
+{{- $host := lower .chezmoi.hostname }}
 
 -- Remote hosts
+{{- if ne $host "minipc" }}
 rex.host({
-  label = "minipc.taild2f9b4.ts.net",
-  endpoint = "https://minipc.taild2f9b4.ts.net",
+  label = "Mini PC",
+  endpoint = "https://minipc-rex.taild2f9b4.ts.net",
+  icon = "server.rack",
 })
+{{- end }}
+{{- if ne $host "eddies-mac-mini" }}
+rex.host({
+  label = "Mac Mini",
+  endpoint = "https://eddies-mac-mini-rex.taild2f9b4.ts.net",
+  icon = "macmini",
+})
+{{- end }}
+{{- if ne $host "eddies-macbook-pro" }}
+rex.host({
+  label = "MacBook Pro",
+  endpoint = "https://eddies-macbook-pro-rex.taild2f9b4.ts.net",
+  icon = "laptopcomputer",
+})
+{{- end }}
+{{- if ne $host "eddie-ubuntu" }}
+rex.host({
+  label = "Desktop",
+  endpoint = "https://eddie-ubuntu-rex.taild2f9b4.ts.net",
+  icon = "desktopcomputer",
+})
+{{- end }}
 {{- end }}
