@@ -1,0 +1,24 @@
+{{- $gh := lookPath "gh" -}}
+{{- if not $gh -}}
+{{-   if eq .chezmoi.os "darwin" -}}
+{{-     $gh = "/opt/homebrew/bin/gh" -}}
+{{-   else -}}
+{{-     $gh = "/usr/bin/gh" -}}
+{{-   end -}}
+{{- end -}}
+[core]
+  pager = hunk pager
+
+[merge]
+  conflictStyle = zdiff3
+	tool = nvimdiff
+
+[user]
+	email = aigagror@gmail.com
+	name = Eddie Huang
+[credential "https://github.com"]
+	helper = 
+	helper = !{{ $gh }} auth git-credential
+[credential "https://gist.github.com"]
+	helper = 
+	helper = !{{ $gh }} auth git-credential
