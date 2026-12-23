@@ -348,6 +348,15 @@ packages:
     install:
       darwin:
         brew: "python"
+  rex:
+    role: base
+    install:
+      linux:
+        custom:
+          executable: "rex"
+          install: |-
+            curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh
+        order: 45
   rex-rune:
     role: base
     install:

@@ -1,12 +1,11 @@
 # If not running interactively, don't do anything (leave this at the top of this file)
 [[ $- != *i* ]] && return
 
-if [ -n "$BASH_VERSION" ]; then
-  if [ -f ~/.local/share/omarchy/default/bash/rc ]; then
-    source ~/.local/share/omarchy/default/bash/rc
-  elif [ -f /etc/skel/.bashrc ]; then
-    source /etc/skel/.bashrc
-  fi
+# Terminals like Rex set TERM=xterm-rex, which skel's *-256color check misses;
+# force_color_prompt makes skel probe color support via tput instead.
+if [ -n "$BASH_VERSION" ] && [ -f /etc/skel/.bashrc ]; then
+  force_color_prompt=yes
+  source /etc/skel/.bashrc
 fi
 
 export EDITOR=nvim
