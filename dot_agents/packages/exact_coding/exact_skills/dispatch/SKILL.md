@@ -98,7 +98,7 @@ Open each task's terminal session rooted in the workspace directory created in
 Step 3, named after the task.
 
 For each task, unless the user names a specific CLI, launch the interactive
-agent via `a "<brief prompt>"` in an interactive login shell. `a` selects an
+agent via `a -i "<brief prompt>"` in an interactive login shell. `a` selects an
 available harness and model uniformly at random from
 `~/.config/agent-launcher/config.toml`, handles each CLI's prompt flag, and
 prints `a: <harness> (<model>)` on startup.
