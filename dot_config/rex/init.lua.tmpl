@@ -63,6 +63,88 @@ rex.bind("ctrl+alt+f", "agent_fork_right")
 rex.bind("ctrl+alt+shift+f", "agent_fork_down")
 rex.bind("ctrl+space>f", "agent_fork_right")
 rex.bind("ctrl+space>shift+f", "agent_fork_down")
+-- Resolve the caller's tab, not the tab selected by another attached client.
+local function popup_window(ctx)
+  local view = assert(rex.call("session.view", { session_id = ctx.session_id }))
+  for _, window in ipairs(view.windows) do
+    for _, layer in ipairs(window.layers) do
+      for _, block in ipairs(layer.blocks) do
+        if block.block_id == ctx.block_id then
+          return window
+        end
+      end
+    end
+  end
+  error("The invoking Rex pane is no longer open")
+end
+
+local function popup(key, name, command)
+  local action = "popup_" .. name
+  rex.action({
+    name = action,
+    title = "Open " .. name,
+    run = function(ctx)
+      local window = popup_window(ctx)
+      for _, layer in ipairs(window.layers) do
+        if layer.kind == "floating" then
+          for _, block in ipairs(layer.blocks) do
+            if block.label == name then
+              -- An existing popup can belong to a different client. Its command
+              -- still carries that client's ID, even if focus has since moved.
+              error(name .. " is already open in this tab")
+            end
+          end
+        end
+      end
+      -- The daemon PATH need not include ~/.local/bin or Bun. Keep tool arguments
+      -- out of the shell program and load the same aliases as a regular terminal.
+      local argv = { "bash", "-ic", 'exec "$@"', name, "env", "REX_POPUP_CLIENT=" .. (ctx.client_id or "") }
+      local args = type(command) == "function" and command(ctx) or command
+      for _, arg in ipairs(args) do
+        table.insert(argv, arg)
+      end
+      return rex.call("session.new_layer", {
+        session_id = ctx.session_id,
+        window_id = window.window_id,
+        bounds = { 0.1, 0.1, 0.8, 0.8 },
+        focus = true,
+        layout = rex.layout.block({
+          flavor = "com.superlogical.terminal.shell",
+          label = name,
+          options = { command = argv, shell = "none", login = false },
+        }),
+      })
+    end,
+  })
+  rex.bind("ctrl+alt+" .. key, action)
+end
+
+popup("v", "vcs", function(ctx)
+  local process = assert(rex.call("com.superlogical.terminal.process", {
+    session_id = ctx.session_id, block_id = ctx.block_id, args = {},
+  }))
+  local cwd = process.foreground and process.foreground.cwd
+  if not cwd or cwd == "" then
+    error("Cannot determine the focused pane's directory")
+  end
+  -- An explicit cd avoids Rex's fallback to HOME for a stale workspace. With
+  -- several splits, restore the opener only while this client still owns focus.
+  return { "bash", "-c", [=[
+    cd -- "$1" || exit 1
+    vcsui
+    status=$?
+    if rex --autostart=false session inspect "$REX_SESSION" --json |
+        jq -e --arg popup "$REX_BLOCK" --arg client "$REX_POPUP_CLIENT" --arg origin "$2" '
+          .active_window_id as $active | .windows[] |
+          select(.window_id == $active and .focused_block_id == $popup) |
+          [.layers[].blocks[]] | any(.block_id == $popup and .owner == $client) and any(.block_id == $origin)
+        ' >/dev/null; then
+      rex --autostart=false focus -s "$REX_SESSION" "$2"
+    fi
+    exit "$status"
+  ]=], "vcs", cwd, ctx.block_id }
+end)
+
 {{- if has "personal" (get . "machineRoles" | default list) }}
 
 -- Remote hosts
