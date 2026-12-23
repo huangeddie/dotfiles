@@ -97,15 +97,12 @@ def rex(run, *args, wait_seconds=0):
         return json.loads(proc.stdout)
 
 
-def update_host(run, label, local_id, command, *, applying):
+def update_host(run, label, command, *, applying):
     def remote(*args, **kwargs):
         return rex(run, "-S", label, *args, **kwargs)
 
     failure = "failed"
     try:
-        # Host-list IDs identify saved entries, not the machine behind them.
-        if remote("whoami", "--json")["host_id"] == local_id:
-            return None
         job = remote("new", "--keep-open", "--json", "--", *command)
         session = job["session_id"]
         block = job["initial_windows"][0]["block_ids"][0]
@@ -183,12 +180,30 @@ def sync(run, home, dispatch, *, apply_args=None):
 
     path = "" if applying else str(root.relative_to(home))
     command = update_command(path, branch, sha, apply_args=apply_args)
+
+    def identify(label):
+        try:
+            return rex(run, "-S", label, "whoami", "--json")["host_id"], None
+        except subprocess.TimeoutExpired:
+            return None, "timed out"
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+            return None, (getattr(error, "stderr", None) or str(error)).strip()
+
     complete = True
     labels = [None] if applying else []
     try:
-        local_id = rex(run, "whoami", "--json")["host_id"]
+        seen = {rex(run, "whoami", "--json")["host_id"]}
         hosts = rex(run, "hosts", "--json")
-        labels.extend(entry["host"]["label"] for entry in hosts["hosts"])
+        # Host-list IDs identify entries, not machines. Keep the first label in
+        # Rex order for each machine before any jobs can race on its checkout.
+        peers = [entry["host"]["label"] for entry in hosts["hosts"]]
+        for label, (host_id, error) in zip(peers, dispatch(identify, peers)):
+            if error is not None:
+                print(f"{label}: failed: {error}", flush=True)
+                complete = False
+            elif host_id not in seen:
+                seen.add(host_id)
+                labels.append(label)
         for warning in hosts.get("warnings") or []:
             print(f"Rex: {warning}", file=sys.stderr)
             complete = False
@@ -199,13 +214,11 @@ def sync(run, home, dispatch, *, apply_args=None):
     def update(label):
         if label is None:
             return apply_local(run, home, (root, branch, sha), apply_args)
-        return update_host(run, label, local_id, command, applying=applying)
+        return update_host(run, label, command, applying=applying)
 
-    for label, outcome in zip(labels, dispatch(update, labels)):
-        if outcome is not None:
-            success, message = outcome
-            print(f"{label or 'local'}: {message}", flush=True)
-            complete &= success
+    for label, (success, message) in zip(labels, dispatch(update, labels)):
+        print(f"{label or 'local'}: {message}", flush=True)
+        complete &= success
     return 0 if complete else 1
 
 

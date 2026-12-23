@@ -210,6 +210,15 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(fake.path, "GitHub/My Repo")
         self.assertEqual(fake.pushes, 1)
 
+    def test_aliases_start_one_job_per_remote_host_under_its_first_label(self):
+        for program in ("czsync", "git-sync"):
+            with self.subTest(program=program):
+                fake = FakeCommands()
+                fake.hosts = {"Mini PC": "pc", "Desktop": "desktop", "minipc.example.net": "pc"}
+                self.assertEqual(self.run_cli(fake, program), 0)
+                self.assertEqual(fake.jobs, ["Mini PC", "Desktop"])
+                self.assertNotIn("minipc.example.net", self.output.getvalue())
+
     def test_self_is_excluded_and_offline_peer_does_not_block_others(self):
         fake = FakeCommands()
         fake.hosts = {"Desktop": "local", "Down": None, "Mac Mini": "mini", "Laptop": "book"}
