@@ -1,0 +1,50 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /* Patch MX Master 4 bindings into OpenLogi config.toml while preserving OpenLogi's runtime state, schema migrations, receiver links, and GUI tweaks. */ -}}
+{{- if eq (trim .chezmoi.stdin) "" -}}
+{{- else -}}
+{{- $config := fromToml .chezmoi.stdin -}}
+{{- $wantGesture := dict "HoldShortcut" "F19" -}}
+{{- $wantHaptic := dict "CustomShortcut" "Enter" -}}
+{{- $changed := false -}}
+{{- $devices := get $config "devices" -}}
+{{- if kindIs "map" $devices -}}
+  {{- range $id, $dev := $devices -}}
+    {{- if kindIs "map" $dev -}}
+      {{- $identity := get $dev "identity" -}}
+      {{- if and (kindIs "map" $identity) (or (eq (get $identity "codename") "MX Master 4") (eq (get $identity "display_name") "MX Master 4")) -}}
+        {{- $bindings := get $dev "bindings" -}}
+        {{- if not (kindIs "map" $bindings) -}}
+          {{- $bindings = dict -}}
+        {{- end -}}
+        {{- $curGesture := get $bindings "GestureButton" -}}
+        {{- $curHaptic := get $bindings "HapticPanel" -}}
+        {{- if or (not (deepEqual $curGesture $wantGesture)) (not (deepEqual $curHaptic $wantHaptic)) -}}
+          {{- $changed = true -}}
+          {{- $disabled := get $dev "disabled_gestures" -}}
+          {{- if not (kindIs "map" $disabled) -}}
+            {{- $disabled = dict -}}
+          {{- end -}}
+          {{- if and (kindIs "map" $curGesture) (not (hasKey $disabled "GestureButton")) (or (hasKey $curGesture "Up") (hasKey $curGesture "Down") (hasKey $curGesture "Left") (hasKey $curGesture "Right") (hasKey $curGesture "Click")) -}}
+            {{- $disabled = set $disabled "GestureButton" $curGesture -}}
+            {{- $dev = set $dev "disabled_gestures" $disabled -}}
+          {{- end -}}
+          {{- if and (kindIs "map" $curHaptic) (not (hasKey $disabled "HapticPanel")) (or (hasKey $curHaptic "Up") (hasKey $curHaptic "Down") (hasKey $curHaptic "Left") (hasKey $curHaptic "Right") (hasKey $curHaptic "Click")) -}}
+            {{- $disabled = set $disabled "HapticPanel" $curHaptic -}}
+            {{- $dev = set $dev "disabled_gestures" $disabled -}}
+          {{- end -}}
+          {{- $bindings = set $bindings "GestureButton" $wantGesture -}}
+          {{- $bindings = set $bindings "HapticPanel" $wantHaptic -}}
+          {{- $dev = set $dev "bindings" $bindings -}}
+          {{- $devices = set $devices $id $dev -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if $changed -}}
+{{- $config = set $config "devices" $devices -}}
+{{- toToml $config -}}
+{{- else -}}
+{{- .chezmoi.stdin -}}
+{{- end -}}
+{{- end -}}
