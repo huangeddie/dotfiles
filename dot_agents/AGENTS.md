@@ -61,50 +61,25 @@ As one of the principles of "No Silver Bullet", leverage as much existing
 libraries as possible. However _trust_ is always a concern. Use proxy signals
 like popularity e.g. GitHub stars to assess trust.
 
-## Test Driven Development
+## Commits
 
 All commit messages SHOULD follow the
 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
 specification.
 
-Commit and change descriptions should explain why a change was made, not only
+Commit and change descriptions SHOULD explain why a change was made, not only
 what changed. When a change has a notable effect on users, teammates, or
 systems, add an `Impact:` trailer summarizing that effect in one line, citing
 evidence when known (a metric, a launch, a team unblocked). Omit it for routine
 changes. A repository's own conventions take precedence where they define a
 different trailer or disallow custom ones.
 
-During implementation, classify changes into two tracks but put them under one
-commit:
-
-- **Track A (RED) — Contracts & Verification:** schemas, types, migrations,
-  DTOs, models; interfaces, API contracts, signatures, abstract classes; unit
-  tests, fixtures, test utilities.
-- **Track B (GREEN) — Implementation:** concrete implementations, business
-  logic, algorithms, service code, UI code. When Track A tests reference
-  interfaces or schemas that do not yet exist, put minimal stubs (empty
-  functions, interface shells, type placeholders) in Track A so tests compile,
-  and keep all real logic here.
-
-### Red-Green Across Changes
-
-1. **RED:** Write tests with correct assertions and minimal contracts/stubs
-   needed to compile. Run them and confirm they fail for the intended reason.
-2. **GREEN:** Implement the behavior. Run the tests and confirm they pass.
-3. **REFACTOR:** Improve structure while keeping tests passing.
-4. **COMMIT:** Commit both tracks together after relevant checks pass.
-
-#### Exceptions
-
-The following code changes SHOULD NOT use red-green TDD.
-
-- UI development; too hard to test
-- Pure refactors; covered by existing tests
-- Data schema migrations; unnecessary to test
-- Bug fixes with trivial test adjustments; trivial
-- Config changes; too shallow to have meaningful tests
-
 ## Verification
+
+There're generally 2 classes of verification: unit tests, and quality assurance
+(QA).
+
+### Unit tests
 
 All unit tests MUST have the following properties
 
