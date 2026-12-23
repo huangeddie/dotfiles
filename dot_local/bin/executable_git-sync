@@ -72,6 +72,7 @@ def update_host(run, label, local_id, command):
     def remote(*args, **kwargs):
         return rex(run, "-S", label, *args, **kwargs)
 
+    failure = "failed"
     try:
         # Host-list IDs identify saved entries, not the machine behind them.
         if remote("whoami", "--json")["host_id"] == local_id:
@@ -81,6 +82,8 @@ def update_host(run, label, local_id, command):
         block = job["initial_windows"][0]["block_ids"][0]
         status = remote("wait", "-s", session, "--for", "60s", "--json", block, wait=True)
         code = status["exit_code"]
+        message = result(code)
+        failure = f"{message}; Rex cleanup failed"
         remote("block", "close", "-s", session, block)
         # Closing the last block leaves an empty session on Rex.
         remaining = remote("session", "inspect", session, "--json")
@@ -90,13 +93,14 @@ def update_host(run, label, local_id, command):
             client.get("info", {}).get("kind") == "cli" for client in clients
         ):
             remote("kill", session)
-        return code in (0, 10), result(code)
+        return code in (0, 10), message
     except subprocess.CalledProcessError as error:
-        return False, "failed: " + (error.stderr.strip() or "Rex unreachable")
+        detail = error.stderr.strip() or "Rex unreachable"
     except subprocess.TimeoutExpired:
-        return False, "timed out; check Rex before retrying"
+        detail = "timed out; check Rex before retrying"
     except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as error:
-        return False, f"failed: {error}"
+        detail = str(error)
+    return False, f"{failure}: {detail}"
 
 
 def sync(run, home, dispatch):

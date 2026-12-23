@@ -33,6 +33,7 @@ class FakeCommands:
         self.windows = []
         self.clients = [{"info": {"kind": "cli"}}]
         self.exit_code = 0
+        self.close_status = 0
 
     def __call__(self, args, **options):
         def reply(data="", code=0):
@@ -67,7 +68,7 @@ class FakeCommands:
         if action == "wait" and "b" in args and "s" in args:
             return reply({"exit_code": self.exit_code}, self.exit_code)
         if args[3:] == ["block", "close", "-s", "s", "b"]:
-            return reply()
+            return reply(code=self.close_status)
         if args[3:] == ["session", "inspect", "s", "--json"]:
             return reply({"session_id": "s", "windows": self.windows, "clients": self.clients})
         if action == "kill":
@@ -114,6 +115,14 @@ class SyncTest(unittest.TestCase):
         self.assertNotEqual(self.run_sync(fake), 0)
         self.assertIn("uncommitted", self.output.getvalue())
         self.assertEqual(fake.sessions_removed, ["s"])
+
+    def test_cleanup_failure_preserves_successful_git_result(self):
+        fake = FakeCommands()
+        fake.close_status = 1
+        self.assertNotEqual(self.run_sync(fake), 0)
+        self.assertIn("updated", self.output.getvalue())
+        self.assertIn("cleanup", self.output.getvalue())
+        self.assertEqual(fake.sessions_removed, [])
 
     def test_attached_app_keeps_its_session(self):
         fake = FakeCommands()
