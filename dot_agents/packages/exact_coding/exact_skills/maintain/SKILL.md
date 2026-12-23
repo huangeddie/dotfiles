@@ -258,10 +258,16 @@ It is named after the audit's start time with no colons or hyphens: the audit
 - The report MUST NOT link to the ledger. It stays one self-contained file, so
   only `reports/` is ever served and the ledgers stay off the network.
 - One section per surfaced finding: its number, a one-line title, a status icon
-  (inline SVG, never an emoji), the problem, its fix and the benefit of the fix
-  in one or two sentences each, a before/after diagram, "Why it cleared the bar"
-  naming the precedent, "If I'm wrong" with the cost and the size of the change,
-  and its choices.
+  (inline SVG, never an emoji), its entropy effect, the problem, its fix and the
+  benefit of the fix in one or two sentences each, a before/after diagram, "Why
+  it cleared the bar" naming the precedent, "If I'm wrong" with the cost, and
+  its choices.
+- The entropy effect estimates how much code the fix adds and removes, tests
+  included: `~ +<added> −<removed> lines (net <±n>)`. It is counted the way
+  `git diff --stat` counts: a changed line is one added and one removed, and
+  moved code counts on both sides. Estimate it from the code at `<to>`, by
+  counting the lines the fix touches. Each lettered alternative has its own,
+  beside its letter, and the finding then has none of its own.
 - The benefit is what the codebase or its maintainers gain once the fix lands
   (one place to change, less code to read, a faster test), as concrete as the
   code shows. It is what the user weighs against "If I'm wrong".
