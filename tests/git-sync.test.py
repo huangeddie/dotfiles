@@ -37,7 +37,8 @@ class ReceiverTest(unittest.TestCase):
 class FakeCommands:
     def __init__(self):
         self.root = "/home/me/GitHub/My Repo"
-        self.source = Path("/home/me/Configured Dotfiles")
+        # macOS resolves /home elsewhere, and git reports resolved roots.
+        self.source = Path("/home/me/Configured Dotfiles").resolve()
         self.pushed_root = None
         self.discovery_status = 0
         self.dirty = False
