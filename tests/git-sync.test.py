@@ -1,4 +1,4 @@
-"""Unit tests for git sync; no network, Git, or Rex processes."""
+"""Unit tests for git sync and czsync; no network, Git, or Rex processes."""
 import io
 import json
 import runpy
@@ -24,6 +24,15 @@ class ReceiverTest(unittest.TestCase):
 class FakeCommands:
     def __init__(self):
         self.root = "/home/me/GitHub/My Repo"
+        self.source = Path("/home/me/Configured Dotfiles")
+        self.pushed_root = None
+        self.discovery_status = 0
+        self.dirty = False
+        self.after_push = "a" * 40
+        self.applies = []
+        self.apply_status = 0
+        self.outcomes = {}
+        self.commands = {}
         self.branch = "main"
         self.push_status = 0
         self.pushes = 0
@@ -42,17 +51,27 @@ class FakeCommands:
             output = data if isinstance(data, str) else json.dumps(data)
             return subprocess.CompletedProcess(args, code, output, "")
 
+        if args == ["chezmoi", "source-path"]:
+            return reply(str(self.source) + "\n")
+        if args[:2] == ["chezmoi", "apply"]:
+            self.applies.append(args[2:])
+            return reply(code=self.apply_status)
         if args[0] == "git":
+            cwd = options.get("cwd") or self.root
             if args[1:] == ["push"]:
                 self.pushes += 1
+                self.pushed_root = Path(cwd)
                 return reply(code=self.push_status)
+            if args[1] == "status":
+                return reply("?? uncommitted\n" if self.dirty else "")
             return reply({
-                ("rev-parse", "--show-toplevel"): self.root,
+                ("rev-parse", "--show-toplevel"): str(cwd),
                 ("branch", "--show-current"): self.branch,
-                ("rev-parse", "--verify", "HEAD"): "a" * 40,
+                ("rev-parse", "--verify", "HEAD"): self.after_push if self.pushes else "a" * 40,
             }[tuple(args[1:])] + "\n")
         if args == ["rex", "hosts", "--json"]:
-            return reply({"hosts": [{"host": {"label": h}} for h in self.hosts]})
+            return reply({"hosts": [{"host": {"label": h}} for h in self.hosts]},
+                         self.discovery_status)
         if args == ["rex", "whoami", "--json"]:
             return reply({"host_id": "local"})
         assert args[:2] == ["rex", "-S"]
@@ -63,10 +82,14 @@ class FakeCommands:
             return reply({"host_id": self.hosts[host]})
         if action == "new":
             self.jobs.append(host)
+            self.commands[host] = args[args.index("--") + 1:]
             self.path = args[-3]
             return reply({"session_id": "s", "initial_windows": [{"block_ids": ["b"]}]})
         if action == "wait" and "b" in args and "s" in args:
-            return reply({"exit_code": self.exit_code}, self.exit_code)
+            code = self.outcomes.get(host, self.exit_code)
+            if code is None:
+                raise subprocess.TimeoutExpired(args, options["timeout"])
+            return reply({"exit_code": code}, code)
         if args[3:] == ["block", "close", "-s", "s", "b"]:
             return reply(code=self.close_status)
         if args[3:] == ["session", "inspect", "s", "--json"]:
@@ -79,9 +102,87 @@ class FakeCommands:
 
 class SyncTest(unittest.TestCase):
     def run_sync(self, fake):
+        return self.run_cli(fake, "git-sync")
+
+    def run_cli(self, fake, *argv):
         self.output = io.StringIO()
         with redirect_stdout(self.output), redirect_stderr(self.output):
-            return script["sync"](fake, Path("/home/me"), map)
+            return script["main"](list(argv), fake, Path("/home/me"), map)
+
+    def test_czsync_pushes_configured_source_from_unrelated_repo(self):
+        fake = FakeCommands()
+        self.assertEqual(self.run_cli(fake, "czsync"), 0)
+        self.assertEqual(fake.pushed_root, fake.source)
+        self.assertEqual(fake.pushes, 1)
+
+    def test_dirty_source_or_failed_push_prevents_apply_even_with_force(self):
+        for dirty, push_status in [(True, 0), (False, 1)]:
+            fake = FakeCommands()
+            fake.dirty, fake.push_status = dirty, push_status
+            self.assertNotEqual(self.run_cli(fake, "czsync", "--force"), 0)
+            self.assertEqual((fake.applies, fake.jobs), ([], []))
+            self.assertEqual(fake.pushes, 0 if dirty else 1)
+
+    def test_plain_git_sync_never_applies(self):
+        fake = FakeCommands()
+        self.assertEqual(self.run_cli(fake, "git-sync"), 0)
+        self.assertEqual(fake.applies, [])
+        self.assertNotIn("--no-tty", fake.commands["Mac Mini"])
+
+    def test_only_explicit_force_overrides_conflicts(self):
+        for args, flags in [
+            ([], ["--no-tty", "--error-on-conflict"]),
+            (["--force"], ["--no-tty", "--force", "--keep-going"]),
+        ]:
+            fake = FakeCommands()
+            self.assertEqual(self.run_cli(fake, "czsync", *args), 0)
+            self.assertEqual(fake.applies, [flags])
+            self.assertEqual(fake.commands["Mac Mini"][-len(flags):], flags)
+
+    def test_unknown_options_and_force_on_git_sync_never_push(self):
+        for argv in [("czsync", "--for"), ("git-sync", "--force")]:
+            fake = FakeCommands()
+            self.assertEqual(self.run_cli(fake, *argv), 2)
+            self.assertEqual(fake.pushes, 0)
+
+    def test_local_head_change_after_push_prevents_local_apply(self):
+        fake = FakeCommands()
+        fake.after_push = "b" * 40
+        self.assertNotEqual(self.run_cli(fake, "czsync"), 0)
+        self.assertEqual(fake.applies, [])
+        self.assertEqual(fake.jobs, ["Mac Mini"])
+
+    def test_invalid_source_does_not_fall_back_to_callers_repo(self):
+        fake = FakeCommands()
+        fake.source = ""
+        self.assertNotEqual(self.run_cli(fake, "czsync"), 0)
+        self.assertIn("czsync: invalid chezmoi source", self.output.getvalue())
+        self.assertEqual(fake.pushes, 0)
+
+    def test_rex_discovery_failure_still_applies_locally_and_returns_failure(self):
+        fake = FakeCommands()
+        fake.discovery_status = 1
+        self.assertNotEqual(self.run_cli(fake, "czsync"), 0)
+        self.assertEqual(len(fake.applies), 1)
+        self.assertEqual(fake.jobs, [])
+
+    def test_current_peer_reports_apply_result(self):
+        fake = FakeCommands()
+        fake.exit_code = 10
+        self.assertEqual(self.run_cli(fake, "czsync"), 0)
+        self.assertIn("Mac Mini: already current; applied", self.output.getvalue())
+
+    def test_apply_failure_or_timeout_does_not_stop_other_hosts(self):
+        fake = FakeCommands()
+        fake.apply_status = 1
+        fake.hosts = {"Conflict": "one", "Slow": "two", "Laptop": "three"}
+        fake.outcomes = {"Conflict": 40, "Slow": None}
+        self.assertNotEqual(self.run_cli(fake, "czsync"), 0)
+        output = self.output.getvalue()
+        self.assertIn("local: apply failed", output)
+        self.assertIn("Conflict: updated; apply failed", output)
+        self.assertIn("Slow: timed out", output)
+        self.assertIn("Laptop: updated; applied", output)
 
     def test_failed_push_starts_no_jobs(self):
         fake = FakeCommands()

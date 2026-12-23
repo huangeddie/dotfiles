@@ -8,67 +8,94 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
-# Send the receiver with the job: peers need only sh and Git. Repository data
-# travels as positional arguments, never as shell source.
+# Ship the receiver with each job. Arguments after the SHA are present only
+# for czsync; peers need chezmoi but not this helper installed.
 RECEIVER = r"""
 export GIT_TERMINAL_PROMPT=0
-cd -P "$HOME/$1" || exit 20
+source_path="$HOME/$1"
+branch=$2
+sha=$3
+shift 3
+if [ "$#" -gt 0 ]; then
+    source_path=$(chezmoi source-path) || exit 32
+    case "$source_path" in /*) ;; *) exit 32 ;; esac
+fi
+cd -P "$source_path" || exit 20
 root=$(git rev-parse --show-toplevel) || exit 20
 [ "$root" = "$PWD" ] || exit 20
 
 check_checkout() {
-    branch=$(git symbolic-ref -q HEAD) || exit 21
-    [ "$branch" = "refs/heads/$2" ] || exit 21
+    ref=$(git symbolic-ref -q HEAD) || exit 21
+    [ "$ref" = "refs/heads/$branch" ] || exit 21
     changes=$(git status --porcelain --untracked-files=normal --ignore-submodules=none) || exit 1
     [ -z "$changes" ] || exit 22
 }
 
-check_checkout "$@"
+check_checkout
 head=$(git rev-parse --verify HEAD) || exit 1
-[ "$head" != "$3" ] || exit 10
-remote=$(git config --get "branch.$2.remote") || remote=origin
-git fetch --no-tags --no-recurse-submodules -- "$remote" "refs/heads/$2" || exit 30
-[ "$(git rev-parse --verify FETCH_HEAD)" = "$3" ] || exit 23
-git merge-base --is-ancestor "$head" "$3" || exit 24
+status=10
+if [ "$head" != "$sha" ]; then
+    remote=$(git config --get "branch.$branch.remote") || remote=origin
+    git fetch --no-tags --no-recurse-submodules -- "$remote" "refs/heads/$branch" || exit 30
+    [ "$(git rev-parse --verify FETCH_HEAD)" = "$sha" ] || exit 23
+    git merge-base --is-ancestor "$head" "$sha" || exit 24
 
-# Fetch may have taken a while. Never merge a mutable ref or auto-stash.
-check_checkout "$@"
-[ "$(git rev-parse --verify HEAD)" = "$head" ] || exit 25
-git merge --ff-only --no-autostash --no-overwrite-ignore "$3" || exit 31
-[ "$(git rev-parse --verify HEAD)" = "$3" ] || exit 31
+    # Fetch may have taken a while. Never merge a mutable ref or auto-stash.
+    check_checkout
+    [ "$(git rev-parse --verify HEAD)" = "$head" ] || exit 25
+    git merge --ff-only --no-autostash --no-overwrite-ignore "$sha" || exit 31
+    [ "$(git rev-parse --verify HEAD)" = "$sha" ] || exit 31
+    status=0
+fi
+
+if [ "$#" -gt 0 ]; then
+    [ "$(chezmoi source-path)" = "$source_path" ] || exit 32
+    check_checkout
+    [ "$(git rev-parse --verify HEAD)" = "$sha" ] || exit 25
+    # Preserve whether we updated (40) or were current (50) on apply failure.
+    chezmoi apply "$@" || exit $((40 + status))
+fi
+exit "$status"
 """
 
 
-def update_command(relative_path, branch, commit):
-    return ["sh", "-c", RECEIVER, "git-sync", relative_path, branch, commit]
+def update_command(relative_path, branch, commit, *, apply_args=None):
+    return ["sh", "-c", RECEIVER, "git-sync", relative_path, branch, commit,
+            *(apply_args or ())]
 
 
-def result(code):
+def result(code, applying=False):
+    if code in (0, 10):
+        git_status = "updated" if code == 0 else "already current"
+        return git_status + ("; applied" if applying else "")
     return {
-        0: "updated",
-        10: "already current",
         20: "skipped: missing checkout",
         21: "skipped: different branch or detached HEAD",
         22: "skipped: uncommitted changes",
         23: "skipped: remote tip differs from pushed commit",
         24: "skipped: ahead or diverged",
-        25: "skipped: HEAD changed during fetch",
+        25: "skipped: HEAD changed during sync",
         30: "failed: fetch",
         31: "failed: fast-forward",
+        32: "failed: chezmoi source unavailable or changed",
+        40: "updated; apply failed",
+        50: "already current; apply failed",
     }.get(code, f"failed: exit {code}")
 
 
-def rex(run, *args, wait=False):
+def rex(run, *args, wait_seconds=0):
     # Rex wait returns the child's status, including the receiver's skip codes.
+    if wait_seconds:
+        args = (*args, "--for", f"{wait_seconds}s")
     proc = run(["rex", *args], capture_output=True, text=True,
-               check=not wait, timeout=75 if wait else 15)
-    if wait and not proc.stdout:
+               check=not wait_seconds, timeout=wait_seconds + 15)
+    if wait_seconds and not proc.stdout:
         raise RuntimeError("no exit status; job may still be running")
     if "--json" in args:
         return json.loads(proc.stdout)
 
 
-def update_host(run, label, local_id, command):
+def update_host(run, label, local_id, command, *, applying):
     def remote(*args, **kwargs):
         return rex(run, "-S", label, *args, **kwargs)
 
@@ -80,9 +107,10 @@ def update_host(run, label, local_id, command):
         job = remote("new", "--keep-open", "--json", "--", *command)
         session = job["session_id"]
         block = job["initial_windows"][0]["block_ids"][0]
-        status = remote("wait", "-s", session, "--for", "60s", "--json", block, wait=True)
+        status = remote("wait", "-s", session, "--json", block,
+                        wait_seconds=600 if applying else 60)
         code = status["exit_code"]
-        message = result(code)
+        message = result(code, applying)
         failure = f"{message}; Rex cleanup failed"
         remote("block", "close", "-s", session, block)
         # Closing the last block leaves an empty session on Rex.
@@ -94,58 +122,109 @@ def update_host(run, label, local_id, command):
     except subprocess.CalledProcessError as error:
         detail = error.stderr.strip() or "Rex unreachable"
     except subprocess.TimeoutExpired:
-        detail = "timed out; check Rex before retrying"
+        if failure == "failed":
+            return False, "timed out; job may still be running, check Rex before retrying"
+        detail = "timed out"
     except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as error:
         detail = str(error)
     return False, f"{failure}: {detail}"
 
 
-def sync(run, home, dispatch):
-    def git(*args):
-        return run(["git", *args], check=True, text=True,
+def checkout(run, home, applying):
+    def output(*args, cwd=None):
+        return run(list(args), cwd=cwd, check=True, text=True,
                    stdout=subprocess.PIPE).stdout.rstrip("\n")
 
-    try:
-        root = Path(git("rev-parse", "--show-toplevel"))
-        branch = git("branch", "--show-current")
-        if not branch:
-            raise ValueError("detached HEAD")
-        if home not in root.parents or ".." in root.parts:
-            raise ValueError("checkout must be below your home directory")
-        sha = git("rev-parse", "--verify", "HEAD")
-        command = update_command(str(root.relative_to(home)), branch, sha)
-        run(["git", "push"], check=True)
-        print(f"pushed {branch} {sha[:8]}", flush=True)
+    source = None
+    if applying:
+        source = Path(output("chezmoi", "source-path"))
+        if not source.is_absolute():
+            raise ValueError("invalid chezmoi source path")
 
+    def git(*args):
+        return output("git", *args, cwd=source)
+
+    root = Path(git("rev-parse", "--show-toplevel"))
+    if applying:
+        if root != source.resolve():
+            raise ValueError("chezmoi source is not a Git checkout root")
+        if git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"):
+            raise ValueError("uncommitted changes in chezmoi source")
+    elif home not in root.parents or ".." in root.parts:
+        raise ValueError("checkout must be below your home directory")
+    branch = git("branch", "--show-current")
+    if not branch:
+        raise ValueError("detached HEAD")
+    return root, branch, git("rev-parse", "--verify", "HEAD")
+
+
+def apply_local(run, home, expected, apply_args):
+    try:
+        if checkout(run, home, True) != expected:
+            return False, "skipped: source changed after push"
+        proc = run(["chezmoi", "apply", *apply_args], cwd=expected[0])
+        return (True, "applied") if proc.returncode == 0 else (False, "apply failed")
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        return False, f"failed: {error}"
+
+
+def sync(run, home, dispatch, *, apply_args=None):
+    applying = apply_args is not None
+    try:
+        root, branch, sha = checkout(run, home, applying)
+        run(["git", "push"], cwd=root if applying else None, check=True)
+        print(f"pushed {branch} {sha[:8]}", flush=True)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        program = "czsync" if applying else "git sync"
+        print(f"{program}: {error}", file=sys.stderr)
+        return 1
+
+    path = "" if applying else str(root.relative_to(home))
+    command = update_command(path, branch, sha, apply_args=apply_args)
+    complete = True
+    labels = [None] if applying else []
+    try:
         local_id = rex(run, "whoami", "--json")["host_id"]
         hosts = rex(run, "hosts", "--json")
-        labels = [entry["host"]["label"] for entry in hosts["hosts"]]
-    except subprocess.CalledProcessError as error:
-        if error.stderr:
-            print(error.stderr.strip(), file=sys.stderr)
-        return 1
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-        print(f"git sync: {error}", file=sys.stderr)
-        return 1
+        labels.extend(entry["host"]["label"] for entry in hosts["hosts"])
+        for warning in hosts.get("warnings") or []:
+            print(f"Rex: {warning}", file=sys.stderr)
+            complete = False
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print(f"Rex: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
+        complete = False
 
     def update(label):
-        return update_host(run, label, local_id, command)
+        if label is None:
+            return apply_local(run, home, (root, branch, sha), apply_args)
+        return update_host(run, label, local_id, command, applying=applying)
 
-    complete = True
-    for warning in hosts.get("warnings") or []:
-        print(f"Rex: {warning}", file=sys.stderr)
-        complete = False
     for label, outcome in zip(labels, dispatch(update, labels)):
         if outcome is not None:
             success, message = outcome
-            print(f"{label}: {message}", flush=True)
+            print(f"{label or 'local'}: {message}", flush=True)
             complete &= success
     return 0 if complete else 1
 
 
+def main(argv, run, home, dispatch):
+    czsync = Path(argv[0]).name == "czsync"
+    args = argv[1:]
+    if args and not (czsync and args == ["--force"]):
+        if czsync:
+            print("Usage: czsync [--force]\n\nPush dotfiles, sync Rex hosts and apply chezmoi.\n"
+                  "--force overwrites conflicting targets and continues after errors.")
+        else:
+            print("Usage: git sync\n\n" + __doc__)
+        return 0 if args in (["--help"], ["-h"]) else 2
+
+    apply_args = None
+    if czsync:
+        flags = ["--force", "--keep-going"] if args else ["--error-on-conflict"]
+        apply_args = ["--no-tty", *flags]
+    return sync(run, home, dispatch, apply_args=apply_args)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:]:
-        print("Usage: git sync\n\n" + __doc__)
-        sys.exit(0 if sys.argv[1:] in (["--help"], ["-h"]) else 2)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        sys.exit(sync(subprocess.run, Path.home().resolve(), pool.map))
+        sys.exit(main(sys.argv, subprocess.run, Path.home().resolve(), pool.map))
