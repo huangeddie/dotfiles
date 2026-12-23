@@ -1,17 +1,39 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createFileSessionStore,
   encodeArgv,
   formatDryRun,
   formatLaunchNotice,
   parseCliArgs,
   parseConfig,
   resolveConfigPath,
+  resolveStateDir,
   selectAgent,
+  shouldRecordSession,
   type HarnessConfig,
   type SelectorDeps,
+  type SessionRecord,
+  type SessionStore,
 } from "../dot_config/agent-launcher/select";
+
+function fakeSessionStore(initial: Record<string, SessionRecord> = {}): {
+  store: SessionStore;
+  records: Map<string, SessionRecord>;
+} {
+  const records = new Map<string, SessionRecord>(Object.entries(initial));
+  return {
+    records,
+    store: {
+      read: cwd => records.get(cwd),
+      write: record => {
+        records.set(record.cwd, record);
+      },
+    },
+  };
+}
 
 function sequenceRng(values: number[]): () => number {
   let index = 0;
@@ -36,11 +58,15 @@ describe("parseConfig", () => {
       [harnesses.agy]
       command = "agy"
       prompt_flag = "-i"
+      print_prompt_flag = "-p"
+      continue_flag = "-c"
       models = ["gemini-4-neon-high", "claude-opus-5-5-high"]
 
       [harnesses.claude]
       command = "claude"
       model_flag = "-m"
+      print_flag = "-p"
+      continue_flag = "-c"
       models = ["opus"]
     `);
 
@@ -50,6 +76,9 @@ describe("parseConfig", () => {
         command: "agy",
         modelFlag: "--model",
         promptFlag: "-i",
+        printFlag: undefined,
+        printPromptFlag: "-p",
+        continueFlag: "-c",
         effortFlag: undefined,
         models: [{ name: "gemini-4-neon-high" }, { name: "claude-opus-5-5-high" }],
       },
@@ -58,6 +87,9 @@ describe("parseConfig", () => {
         command: "claude",
         modelFlag: "-m",
         promptFlag: undefined,
+        printFlag: "-p",
+        printPromptFlag: undefined,
+        continueFlag: "-c",
         effortFlag: undefined,
         models: [{ name: "opus" }],
       },
@@ -71,6 +103,9 @@ describe("parseConfig", () => {
 
     expect([...byName.keys()]).toEqual(["agy", "claude", "pi"]);
     expect(byName.get("agy")?.promptFlag).toBe("-i");
+    expect(byName.get("agy")?.printPromptFlag).toBe("-p");
+    expect(byName.get("agy")?.printFlag).toBeUndefined();
+    expect(byName.get("agy")?.continueFlag).toBe("-c");
     expect(byName.get("agy")?.trustSettingsFlag).toBe("--settings");
     expect(byName.get("agy")?.trustedRoots).toEqual([
       "~/.local/share/chezmoi",
@@ -79,9 +114,54 @@ describe("parseConfig", () => {
     ]);
     expect(byName.get("agy")?.models.length).toBeGreaterThan(0);
     expect(byName.get("claude")?.promptFlag).toBeUndefined();
+    expect(byName.get("claude")?.printFlag).toBe("-p");
+    expect(byName.get("claude")?.printPromptFlag).toBeUndefined();
+    expect(byName.get("claude")?.continueFlag).toBe("-c");
     expect(byName.get("claude")?.models.length).toBeGreaterThan(0);
     expect(byName.get("pi")?.promptFlag).toBeUndefined();
+    expect(byName.get("pi")?.printFlag).toBe("-p");
+    expect(byName.get("pi")?.printPromptFlag).toBeUndefined();
+    expect(byName.get("pi")?.continueFlag).toBe("-c");
     expect(byName.get("pi")?.models.length).toBeGreaterThan(0);
+  });
+
+  test("rejects conflicting or blank print_flag, print_prompt_flag, and continue_flag", () => {
+    expect(() =>
+      parseConfig(`
+        [harnesses.agy]
+        command = "agy"
+        print_flag = "-p"
+        print_prompt_flag = "-p"
+        models = ["gemini"]
+      `),
+    ).toThrow(/print_flag.*print_prompt_flag/i);
+
+    expect(() =>
+      parseConfig(`
+        [harnesses.agy]
+        command = "agy"
+        print_flag = "   "
+        models = ["gemini"]
+      `),
+    ).toThrow(/agy.*print_flag/i);
+
+    expect(() =>
+      parseConfig(`
+        [harnesses.agy]
+        command = "agy"
+        print_prompt_flag = ""
+        models = ["gemini"]
+      `),
+    ).toThrow(/agy.*print_prompt_flag/i);
+
+    expect(() =>
+      parseConfig(`
+        [harnesses.agy]
+        command = "agy"
+        continue_flag = "  "
+        models = ["gemini"]
+      `),
+    ).toThrow(/agy.*continue_flag/i);
   });
 
   test("parses table model entries with effort alongside plain string models", () => {
@@ -246,26 +326,126 @@ models = ["m"]
 });
 
 describe("parseCliArgs", () => {
-  test("parses empty args, prompt, dry-run, help, and end-of-options marker", () => {
-    expect(parseCliArgs([])).toEqual({ mode: "launch", prompt: undefined });
-    expect(parseCliArgs(["hello world"])).toEqual({ mode: "launch", prompt: "hello world" });
-    expect(parseCliArgs(["--dry-run"])).toEqual({ mode: "dry-run", prompt: undefined });
-    expect(parseCliArgs(["--dry-run", "hello"])).toEqual({ mode: "dry-run", prompt: "hello" });
+  test("parses interactive, one-shot, continue, dry-run, help, and end-of-options marker", () => {
+    expect(parseCliArgs([])).toEqual({
+      mode: "launch",
+      interactive: true,
+      continueSession: false,
+      prompt: undefined,
+    });
+    expect(parseCliArgs(["dispatch all open tasks"])).toEqual({
+      mode: "launch",
+      interactive: false,
+      continueSession: false,
+      prompt: "dispatch all open tasks",
+    });
+    expect(parseCliArgs(["-i", "read brief"])).toEqual({
+      mode: "launch",
+      interactive: true,
+      continueSession: false,
+      prompt: "read brief",
+    });
+    expect(parseCliArgs(["--interactive", "read brief"])).toEqual({
+      mode: "launch",
+      interactive: true,
+      continueSession: false,
+      prompt: "read brief",
+    });
+    expect(parseCliArgs(["-c"])).toEqual({
+      mode: "launch",
+      interactive: true,
+      continueSession: true,
+      prompt: undefined,
+    });
+    expect(parseCliArgs(["--continue"])).toEqual({
+      mode: "launch",
+      interactive: true,
+      continueSession: true,
+      prompt: undefined,
+    });
+    expect(parseCliArgs(["-c", "keep going"])).toEqual({
+      mode: "launch",
+      interactive: false,
+      continueSession: true,
+      prompt: "keep going",
+    });
+    expect(parseCliArgs(["-c", "-i", "keep going"])).toEqual({
+      mode: "launch",
+      interactive: true,
+      continueSession: true,
+      prompt: "keep going",
+    });
+    expect(parseCliArgs(["-i", "-c", "keep going"])).toEqual({
+      mode: "launch",
+      interactive: true,
+      continueSession: true,
+      prompt: "keep going",
+    });
+    expect(parseCliArgs(["--dry-run"])).toEqual({
+      mode: "dry-run",
+      interactive: true,
+      continueSession: false,
+      prompt: undefined,
+    });
+    expect(parseCliArgs(["--dry-run", "hello"])).toEqual({
+      mode: "dry-run",
+      interactive: false,
+      continueSession: false,
+      prompt: "hello",
+    });
+    expect(parseCliArgs(["--dry-run", "-i", "hello"])).toEqual({
+      mode: "dry-run",
+      interactive: true,
+      continueSession: false,
+      prompt: "hello",
+    });
+    expect(parseCliArgs(["-i", "--dry-run", "hello"])).toEqual({
+      mode: "dry-run",
+      interactive: true,
+      continueSession: false,
+      prompt: "hello",
+    });
+    expect(parseCliArgs(["--dry-run", "-c"])).toEqual({
+      mode: "dry-run",
+      interactive: true,
+      continueSession: true,
+      prompt: undefined,
+    });
     expect(parseCliArgs(["-h"])).toEqual({ mode: "help" });
     expect(parseCliArgs(["--help"])).toEqual({ mode: "help" });
-    expect(parseCliArgs(["--", "-leading-dash\nline 2"])).toEqual({
+    expect(parseCliArgs(["--", "-i"])).toEqual({
       mode: "launch",
+      interactive: false,
+      continueSession: false,
+      prompt: "-i",
+    });
+    expect(parseCliArgs(["--", "-c"])).toEqual({
+      mode: "launch",
+      interactive: false,
+      continueSession: false,
+      prompt: "-c",
+    });
+    expect(parseCliArgs(["-i", "--", "-leading-dash\nline 2"])).toEqual({
+      mode: "launch",
+      interactive: true,
+      continueSession: false,
       prompt: "-leading-dash\nline 2",
     });
     expect(parseCliArgs(["--dry-run", "--", "--not-a-flag"])).toEqual({
       mode: "dry-run",
+      interactive: false,
+      continueSession: false,
       prompt: "--not-a-flag",
     });
   });
 
-  test("rejects unknown flags, empty prompts, and extra positional arguments", () => {
+  test("rejects unknown flags, -i without prompt, empty prompts, and extra positional arguments", () => {
     expect(() => parseCliArgs(["--bogus"])).toThrow(/unknown option/i);
     expect(() => parseCliArgs(["-x"])).toThrow(/unknown option/i);
+    expect(() => parseCliArgs(["-i"])).toThrow(/interactive.*prompt/i);
+    expect(() => parseCliArgs(["--interactive"])).toThrow(/interactive.*prompt/i);
+    expect(() => parseCliArgs(["-c", "-i"])).toThrow(/interactive.*prompt/i);
+    expect(() => parseCliArgs(["--dry-run", "-i"])).toThrow(/interactive.*prompt/i);
     expect(() => parseCliArgs([""])).toThrow(/empty/i);
     expect(() => parseCliArgs(["   "])).toThrow(/empty/i);
     expect(() => parseCliArgs(["one", "two"])).toThrow(/at most one prompt/i);
@@ -279,18 +459,24 @@ describe("selectAgent", () => {
       command: "agy",
       modelFlag: "--model",
       promptFlag: "-i",
+      printPromptFlag: "-p",
+      continueFlag: "-c",
       models: [{ name: "gemini-4-neon-high" }, { name: "claude-opus-5-5-high" }],
     },
     {
       name: "claude",
       command: "claude",
       modelFlag: "--model",
+      printFlag: "-p",
+      continueFlag: "-c",
       models: [{ name: "fable" }, { name: "opus" }, { name: "sonnet" }],
     },
     {
       name: "pi",
       command: "pi",
       modelFlag: "--model",
+      printFlag: "-p",
+      continueFlag: "-c",
       models: [{ name: "openai-codex/gpt-6.3-astra" }],
     },
   ];
@@ -346,18 +532,48 @@ describe("selectAgent", () => {
     expect(maxBound.model).toBe("openai-codex/gpt-6.3-astra");
   });
 
-  test("builds argv with omitted prompt, flagged prompt, and positional prompt", () => {
+  test("builds argv for omitted prompt, one-shot print prompt, and explicit interactive prompt", () => {
     const noPrompt = selectAgent(sampleHarnesses, undefined, {
       which: fakeWhich(["agy"]),
       rng: sequenceRng([0, 0]),
     });
     expect(noPrompt.argv).toEqual(["agy", "--model", "gemini-4-neon-high"]);
 
-    const flaggedPrompt = selectAgent(sampleHarnesses, "read brief\nbegin", {
+    const oneShotPromptFlag = selectAgent(sampleHarnesses, "dispatch all open tasks", {
       which: fakeWhich(["agy"]),
       rng: sequenceRng([0, 0.9]),
     });
-    expect(flaggedPrompt.argv).toEqual([
+    expect(oneShotPromptFlag.argv).toEqual([
+      "agy",
+      "--model",
+      "claude-opus-5-5-high",
+      "-p",
+      "dispatch all open tasks",
+    ]);
+
+    const oneShotPrintFlag = selectAgent(sampleHarnesses, "-fix\nline 2", {
+      which: fakeWhich(["claude"]),
+      rng: sequenceRng([0, 0.5]),
+    });
+    expect(oneShotPrintFlag.argv).toEqual([
+      "claude",
+      "--model",
+      "opus",
+      "-p",
+      "--",
+      "-fix\nline 2",
+    ]);
+
+    const interactiveFlaggedPrompt = selectAgent(
+      sampleHarnesses,
+      "read brief\nbegin",
+      {
+        which: fakeWhich(["agy"]),
+        rng: sequenceRng([0, 0.9]),
+      },
+      { interactive: true },
+    );
+    expect(interactiveFlaggedPrompt.argv).toEqual([
       "agy",
       "--model",
       "claude-opus-5-5-high",
@@ -365,17 +581,278 @@ describe("selectAgent", () => {
       "read brief\nbegin",
     ]);
 
-    const positionalPrompt = selectAgent(sampleHarnesses, "fix bug", {
-      which: fakeWhich(["claude"]),
-      rng: sequenceRng([0, 0.5]),
-    });
-    expect(positionalPrompt.argv).toEqual(["claude", "--model", "opus", "--", "fix bug"]);
+    const interactivePositionalPrompt = selectAgent(
+      sampleHarnesses,
+      "-fix\nline 2",
+      {
+        which: fakeWhich(["claude"]),
+        rng: sequenceRng([0, 0.5]),
+      },
+      { interactive: true },
+    );
+    expect(interactivePositionalPrompt.argv).toEqual([
+      "claude",
+      "--model",
+      "opus",
+      "--",
+      "-fix\nline 2",
+    ]);
+  });
 
-    const dashPositionalPrompt = selectAgent(sampleHarnesses, "-fix\nline 2", {
-      which: fakeWhich(["claude"]),
-      rng: sequenceRng([0, 0.5]),
+  test("skips harnesses without one-shot config in one-shot mode while keeping them for interactive", () => {
+    const mixed: HarnessConfig[] = [
+      {
+        name: "interactive-only",
+        command: "interactive-only",
+        modelFlag: "--model",
+        models: [{ name: "m1" }],
+      },
+      {
+        name: "claude",
+        command: "claude",
+        modelFlag: "--model",
+        printFlag: "-p",
+        models: [{ name: "opus" }],
+      },
+    ];
+
+    const oneShot = selectAgent(mixed, "summarize", {
+      which: fakeWhich(["interactive-only", "claude"]),
+      rng: sequenceRng([0, 0]),
     });
-    expect(dashPositionalPrompt.argv).toEqual(["claude", "--model", "opus", "--", "-fix\nline 2"]);
+    expect(oneShot.harness.name).toBe("claude");
+    expect(oneShot.argv).toEqual(["claude", "--model", "opus", "-p", "--", "summarize"]);
+
+    const interactive = selectAgent(
+      mixed,
+      undefined,
+      {
+        which: fakeWhich(["interactive-only", "claude"]),
+        rng: sequenceRng([0, 0]),
+      },
+      { interactive: true },
+    );
+    expect(interactive.harness.name).toBe("interactive-only");
+
+    expect(() =>
+      selectAgent([mixed[0]!], "summarize", {
+        which: fakeWhich(["interactive-only"]),
+        rng: sequenceRng([0]),
+      }),
+    ).toThrow(/one-shot/i);
+  });
+
+  test("continues the recorded harness, model, and effort for canonical cwd and composes with prompts", () => {
+    const harnessesWithEffort: HarnessConfig[] = [
+      sampleHarnesses[0]!,
+      {
+        ...sampleHarnesses[1]!,
+        effortFlag: "--effort",
+        models: [
+          { name: "fable", effort: "medium" },
+          { name: "opus", effort: "high" },
+        ],
+      },
+    ];
+    const { store } = fakeSessionStore({
+      "/Users/eddie/.cache/wt/my-feature": {
+        cwd: "/Users/eddie/.cache/wt/my-feature",
+        harness: "claude",
+        model: "opus",
+        effort: "high",
+        updatedAt: "2026-12-23T19:00:00.000Z",
+      },
+    });
+    const baseDeps: SelectorDeps = {
+      which: fakeWhich(["agy", "claude"]),
+      rng: sequenceRng([]),
+      cwd: "/tmp/link-to-feature",
+      realpath: p => (p === "/tmp/link-to-feature" ? "/Users/eddie/.cache/wt/my-feature" : p),
+      sessionStore: store,
+    };
+
+    const resumed = selectAgent(harnessesWithEffort, undefined, baseDeps, {
+      interactive: true,
+      continueSession: true,
+    });
+    expect(resumed.harness.name).toBe("claude");
+    expect(resumed.model).toBe("opus");
+    expect(resumed.effort).toBe("high");
+    expect(resumed.argv).toEqual(["claude", "--model", "opus", "--effort", "high", "-c"]);
+
+    const resumedOneShot = selectAgent(harnessesWithEffort, "continue step 3", baseDeps, {
+      interactive: false,
+      continueSession: true,
+    });
+    expect(resumedOneShot.argv).toEqual([
+      "claude",
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+      "-c",
+      "-p",
+      "--",
+      "continue step 3",
+    ]);
+
+    const resumedInteractivePrompt = selectAgent(
+      harnessesWithEffort,
+      "continue step 3",
+      baseDeps,
+      {
+        interactive: true,
+        continueSession: true,
+      },
+    );
+    expect(resumedInteractivePrompt.argv).toEqual([
+      "claude",
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+      "-c",
+      "--",
+      "continue step 3",
+    ]);
+  });
+
+  test("continue falls back to a configured model on the same harness when the recorded model was retired", () => {
+    const { store } = fakeSessionStore({
+      "/work/repo": {
+        cwd: "/work/repo",
+        harness: "agy",
+        model: "retired-model",
+        updatedAt: "2026-12-23T19:00:00.000Z",
+      },
+    });
+
+    const resumed = selectAgent(
+      sampleHarnesses,
+      undefined,
+      {
+        which: fakeWhich(["agy", "claude"]),
+        rng: sequenceRng([0.9]),
+        cwd: "/work/repo",
+        realpath: p => p,
+        sessionStore: store,
+      },
+      { interactive: true, continueSession: true },
+    );
+    expect(resumed.harness.name).toBe("agy");
+    expect(resumed.model).toBe("claude-opus-5-5-high");
+    expect(resumed.argv).toEqual(["agy", "--model", "claude-opus-5-5-high", "-c"]);
+  });
+
+  test("continue throws clearly when unrecorded, unconfigured, missing from PATH, or lacking flags", () => {
+    const emptyStore = fakeSessionStore().store;
+    expect(() =>
+      selectAgent(
+        sampleHarnesses,
+        undefined,
+        {
+          which: fakeWhich(["agy"]),
+          rng: sequenceRng([]),
+          cwd: "/work/fresh",
+          realpath: p => p,
+          sessionStore: emptyStore,
+        },
+        { interactive: true, continueSession: true },
+      ),
+    ).toThrow(/no previous session recorded/i);
+
+    const removedHarnessStore = fakeSessionStore({
+      "/work/repo": {
+        cwd: "/work/repo",
+        harness: "old-cli",
+        model: "m1",
+        updatedAt: "2026-12-23T19:00:00.000Z",
+      },
+    }).store;
+    expect(() =>
+      selectAgent(
+        sampleHarnesses,
+        undefined,
+        {
+          which: fakeWhich(["agy"]),
+          rng: sequenceRng([]),
+          cwd: "/work/repo",
+          realpath: p => p,
+          sessionStore: removedHarnessStore,
+        },
+        { interactive: true, continueSession: true },
+      ),
+    ).toThrow(/old-cli.*no longer configured/i);
+
+    const claudeStore = fakeSessionStore({
+      "/work/repo": {
+        cwd: "/work/repo",
+        harness: "claude",
+        model: "opus",
+        updatedAt: "2026-12-23T19:00:00.000Z",
+      },
+    }).store;
+    expect(() =>
+      selectAgent(
+        sampleHarnesses,
+        undefined,
+        {
+          which: fakeWhich(["agy"]),
+          rng: sequenceRng([]),
+          cwd: "/work/repo",
+          realpath: p => p,
+          sessionStore: claudeStore,
+        },
+        { interactive: true, continueSession: true },
+      ),
+    ).toThrow(/claude.*not found on PATH/i);
+
+    const noContinueHarness: HarnessConfig[] = [
+      {
+        name: "claude",
+        command: "claude",
+        modelFlag: "--model",
+        models: [{ name: "opus" }],
+      },
+    ];
+    expect(() =>
+      selectAgent(
+        noContinueHarness,
+        undefined,
+        {
+          which: fakeWhich(["claude"]),
+          rng: sequenceRng([]),
+          cwd: "/work/repo",
+          realpath: p => p,
+          sessionStore: claudeStore,
+        },
+        { interactive: true, continueSession: true },
+      ),
+    ).toThrow(/claude.*continue_flag/i);
+
+    const noPrintHarness: HarnessConfig[] = [
+      {
+        name: "claude",
+        command: "claude",
+        modelFlag: "--model",
+        continueFlag: "-c",
+        models: [{ name: "opus" }],
+      },
+    ];
+    expect(() =>
+      selectAgent(
+        noPrintHarness,
+        "keep going",
+        {
+          which: fakeWhich(["claude"]),
+          rng: sequenceRng([]),
+          cwd: "/work/repo",
+          realpath: p => p,
+          sessionStore: claudeStore,
+        },
+        { interactive: false, continueSession: true },
+      ),
+    ).toThrow(/claude.*one-shot/i);
   });
 
   test("adds session-only trustedWorkspaces settings only when cwd is inside a trusted root", () => {
@@ -385,6 +862,7 @@ describe("selectAgent", () => {
         command: "agy",
         modelFlag: "--model",
         promptFlag: "-i",
+        printPromptFlag: "-p",
         trustSettingsFlag: "--settings",
         trustedRoots: ["~/.cache/wt", "~/GitHub"],
         models: [{ name: "gemini-4-neon-high" }],
@@ -404,7 +882,7 @@ describe("selectAgent", () => {
       "gemini-4-neon-high",
       "--settings",
       '{"trustedWorkspaces":["/Users/eddie/.cache/wt/my-feature"]}',
-      "-i",
+      "-p",
       "start",
     ]);
 
@@ -450,7 +928,7 @@ describe("selectAgent", () => {
   });
 });
 
-describe("formatting, config path resolution, and argv encoding", () => {
+describe("formatting, config path resolution, session store, and argv encoding", () => {
   test("adds the effort flag before the prompt and reports effort in notice and dry-run", () => {
     const selection = selectAgent(
       [
@@ -459,6 +937,7 @@ describe("formatting, config path resolution, and argv encoding", () => {
           command: "claude",
           modelFlag: "--model",
           effortFlag: "--effort",
+          printFlag: "-p",
           models: [{ name: "fable", effort: "medium" }],
         },
       ],
@@ -472,6 +951,7 @@ describe("formatting, config path resolution, and argv encoding", () => {
       "fable",
       "--effort",
       "medium",
+      "-p",
       "--",
       "fix bug",
     ]);
@@ -487,11 +967,13 @@ describe("formatting, config path resolution, and argv encoding", () => {
           command: "agy",
           modelFlag: "--model",
           promptFlag: "-i",
+          printPromptFlag: "-p",
           models: [{ name: "gemini-4-neon-high" }],
         },
       ],
       "fix 'this'\nnow",
       { which: fakeWhich(["agy"]), rng: sequenceRng([0, 0]) },
+      { interactive: true },
     );
 
     expect(formatLaunchNotice(selection)).toBe("a: agy (gemini-4-neon-high)");
@@ -499,6 +981,109 @@ describe("formatting, config path resolution, and argv encoding", () => {
     expect(dryRun).toContain("harness: agy");
     expect(dryRun).toContain("model: gemini-4-neon-high");
     expect(dryRun).toContain("command: agy --model gemini-4-neon-high -i 'fix '\\''this'\\''\nnow'");
+  });
+
+  test("records only interactive launches, never one-shot, dry-run, or help", () => {
+    expect(
+      shouldRecordSession({
+        mode: "launch",
+        interactive: true,
+        continueSession: false,
+        prompt: undefined,
+      }),
+    ).toBe(true);
+    expect(
+      shouldRecordSession({
+        mode: "launch",
+        interactive: true,
+        continueSession: false,
+        prompt: "read brief",
+      }),
+    ).toBe(true);
+    expect(
+      shouldRecordSession({
+        mode: "launch",
+        interactive: true,
+        continueSession: true,
+        prompt: undefined,
+      }),
+    ).toBe(true);
+    expect(
+      shouldRecordSession({
+        mode: "launch",
+        interactive: false,
+        continueSession: false,
+        prompt: "dispatch all open tasks",
+      }),
+    ).toBe(false);
+    expect(
+      shouldRecordSession({
+        mode: "launch",
+        interactive: false,
+        continueSession: true,
+        prompt: "follow up",
+      }),
+    ).toBe(false);
+    expect(
+      shouldRecordSession({
+        mode: "dry-run",
+        interactive: true,
+        continueSession: false,
+        prompt: undefined,
+      }),
+    ).toBe(false);
+    expect(shouldRecordSession({ mode: "help" })).toBe(false);
+  });
+
+  test("resolves state dir preferring AGENT_LAUNCHER_STATE_DIR then XDG_STATE_HOME then home", () => {
+    expect(
+      resolveStateDir(
+        { AGENT_LAUNCHER_STATE_DIR: "/custom/state", XDG_STATE_HOME: "/xdg-state" },
+        "/home/eddie",
+      ),
+    ).toBe("/custom/state");
+    expect(resolveStateDir({ XDG_STATE_HOME: "/xdg-state" }, "/home/eddie")).toBe(
+      "/xdg-state/agent-launcher/sessions",
+    );
+    expect(resolveStateDir({}, "/home/eddie")).toBe(
+      "/home/eddie/.local/state/agent-launcher/sessions",
+    );
+  });
+
+  test("persists and isolates per-directory session records and rejects corrupt JSON", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-launcher-state-"));
+    try {
+      const store = createFileSessionStore(dir);
+      expect(store.read("/work/alpha")).toBeUndefined();
+
+      const alpha: SessionRecord = {
+        cwd: "/work/alpha",
+        harness: "agy",
+        model: "gemini-4-neon-high",
+        updatedAt: "2026-12-23T19:00:00.000Z",
+      };
+      const beta: SessionRecord = {
+        cwd: "/work/beta",
+        harness: "claude",
+        model: "opus",
+        effort: "high",
+        updatedAt: "2026-12-23T19:01:00.000Z",
+      };
+      store.write(alpha);
+      store.write(beta);
+
+      expect(store.read("/work/alpha")).toEqual(alpha);
+      expect(store.read("/work/beta")).toEqual(beta);
+
+      // Corrupt the alpha file and confirm read surfaces a clear error.
+      const files = new Bun.Glob("*.json").scanSync({ cwd: dir });
+      for (const file of files) {
+        writeFileSync(join(dir, file), "{not-valid-json", "utf8");
+      }
+      expect(() => store.read("/work/alpha")).toThrow(/corrupt session state/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("resolves config path preferring AGENT_LAUNCHER_CONFIG then XDG_CONFIG_HOME then home", () => {

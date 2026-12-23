@@ -6,7 +6,8 @@ repo_dir=$(cd "$(dirname "$0")/.." && pwd)
 tmp_dir=$(mktemp -d)
 trap 'rm -rf "$tmp_dir"' EXIT
 
-mkdir -p "$tmp_dir/bin" "$tmp_dir/configs"
+mkdir -p "$tmp_dir/bin" "$tmp_dir/configs" "$tmp_dir/state" "$tmp_dir/work/alpha" "$tmp_dir/work/beta"
+ln -s "$tmp_dir/work/alpha" "$tmp_dir/work/alpha-link"
 
 create_fake_harness() {
   local name="$1"
@@ -31,6 +32,7 @@ create_fake_harness pi
 
 export PATH="$tmp_dir/bin:$PATH"
 export XDG_CONFIG_HOME="$repo_dir/dot_config"
+export AGENT_LAUNCHER_STATE_DIR="$tmp_dir/state"
 unset AGENT_LAUNCHER_CONFIG HERDR_ENV REX_BLOCK REX_SESSION PI_CLIPBOARD_OSC52 FAKE_HARNESS_EXIT FAKE_LOG
 
 . "$repo_dir/dot_bash_aliases"
@@ -43,6 +45,8 @@ cat > "$tmp_dir/configs/agy.toml" <<'TOML'
 command = "fake-agy"
 model_flag = "--model"
 prompt_flag = "-i"
+print_prompt_flag = "-p"
+continue_flag = "-c"
 models = ["gemini-4-neon-high"]
 
 [harnesses.missing]
@@ -54,13 +58,36 @@ cat > "$tmp_dir/configs/claude.toml" <<'TOML'
 [harnesses.claude]
 command = "fake-claude"
 model_flag = "--model"
-models = ["opus"]
+effort_flag = "--effort"
+print_flag = "-p"
+continue_flag = "-c"
+models = [{ name = "opus", effort = "high" }]
+TOML
+
+cat > "$tmp_dir/configs/both.toml" <<'TOML'
+[harnesses.agy]
+command = "fake-agy"
+model_flag = "--model"
+prompt_flag = "-i"
+print_prompt_flag = "-p"
+continue_flag = "-c"
+models = ["gemini-4-neon-high"]
+
+[harnesses.claude]
+command = "fake-claude"
+model_flag = "--model"
+effort_flag = "--effort"
+print_flag = "-p"
+continue_flag = "-c"
+models = [{ name = "opus", effort = "high" }]
 TOML
 
 cat > "$tmp_dir/configs/pi.toml" <<'TOML'
 [harnesses.pi]
 command = "pi"
 model_flag = "--model"
+print_flag = "-p"
+continue_flag = "-c"
 models = ["openai-codex/gpt-6.3-astra"]
 TOML
 
@@ -87,18 +114,93 @@ test_launches_available_harness_prints_stderr_notice_and_propagates_exit_code() 
   [ "$(cat "$stdout_file")" = "$expected" ] || fail "unexpected stdout: $(cat "$stdout_file")"
 )
 
-test_preserves_complex_prompt_with_prompt_flag_and_positional() (
+test_one_shot_and_interactive_prompts_preserve_complex_text_and_stdout_isolation() (
   prompt=$(printf -- "-fix 'this'\nline 2  ")
 
   export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/agy.toml"
-  actual=$(a -- "$prompt" 2>/dev/null)
+  stdout_file="$tmp_dir/oneshot-agy.out"
+  stderr_file="$tmp_dir/oneshot-agy.err"
+  a -- "$prompt" > "$stdout_file" 2> "$stderr_file"
+  [ "$(cat "$stderr_file")" = "a: agy (gemini-4-neon-high)" ] || fail "unexpected one-shot agy stderr: $(cat "$stderr_file")"
+  expected=$(printf 'osc52=unset\nargc=4\narg=<--model>\narg=<gemini-4-neon-high>\narg=<-p>\narg=<%s>\n' "$prompt")
+  [ "$(cat "$stdout_file")" = "$expected" ] || fail "one-shot agy prompt mismatch: $(cat "$stdout_file")"
+
+  actual=$(a -- "-c" 2>/dev/null)
+  expected=$(printf 'osc52=unset\nargc=4\narg=<--model>\narg=<gemini-4-neon-high>\narg=<-p>\narg=<-c>\n')
+  [ "$actual" = "$expected" ] || fail "one-shot leading-dash -c prompt mismatch: $actual"
+
+  actual=$(a -i -- "$prompt" 2>/dev/null)
   expected=$(printf 'osc52=unset\nargc=4\narg=<--model>\narg=<gemini-4-neon-high>\narg=<-i>\narg=<%s>\n' "$prompt")
-  [ "$actual" = "$expected" ] || fail "flagged prompt mismatch: $actual"
+  [ "$actual" = "$expected" ] || fail "interactive agy prompt mismatch: $actual"
 
   export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/claude.toml"
   actual=$(a -- "$prompt" 2>/dev/null)
-  expected=$(printf 'osc52=unset\nargc=4\narg=<--model>\narg=<opus>\narg=<-->\narg=<%s>\n' "$prompt")
-  [ "$actual" = "$expected" ] || fail "positional prompt mismatch: $actual"
+  expected=$(printf 'osc52=unset\nargc=7\narg=<--model>\narg=<opus>\narg=<--effort>\narg=<high>\narg=<-p>\narg=<-->\narg=<%s>\n' "$prompt")
+  [ "$actual" = "$expected" ] || fail "one-shot claude prompt mismatch: $actual"
+
+  actual=$(a --interactive -- "$prompt" 2>/dev/null)
+  expected=$(printf 'osc52=unset\nargc=6\narg=<--model>\narg=<opus>\narg=<--effort>\narg=<high>\narg=<-->\narg=<%s>\n' "$prompt")
+  [ "$actual" = "$expected" ] || fail "interactive claude prompt mismatch: $actual"
+)
+
+test_continue_reuses_recorded_harness_across_symlinks_and_ignores_one_shot_and_dry_run() (
+  export AGENT_LAUNCHER_STATE_DIR="$tmp_dir/state-continue"
+  export FAKE_LOG="$tmp_dir/continue-invoked.log"
+  : > "$FAKE_LOG"
+
+  # Fresh directory has no recorded session: a -c must fail without launching.
+  (
+    cd "$tmp_dir/work/beta"
+    export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/both.toml"
+    stderr_file="$tmp_dir/continue-missing.err"
+    result=0
+    a -c >/dev/null 2>"$stderr_file" || result=$?
+    [ "$result" = 1 ] || fail "expected exit 1 for unrecorded continue, got $result"
+    case "$(cat "$stderr_file")" in
+      *"a: no previous session recorded"*) ;;
+      *) fail "unexpected unrecorded continue stderr: $(cat "$stderr_file")" ;;
+    esac
+  )
+  [ ! -s "$FAKE_LOG" ] || fail "unrecorded continue launched harness: $(cat "$FAKE_LOG")"
+
+  # Record an interactive claude session in work/alpha.
+  (
+    cd "$tmp_dir/work/alpha"
+    export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/claude.toml"
+    a >/dev/null 2>/dev/null
+  )
+
+  # A one-shot agy call in work/alpha must NOT overwrite the recorded claude session.
+  (
+    cd "$tmp_dir/work/alpha"
+    export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/agy.toml"
+    a "dispatch all open tasks" >/dev/null 2>/dev/null
+  )
+
+  # Continuing from a symlink pointing to work/alpha with both harnesses configured
+  # must deterministically pick claude (opus high) with -c.
+  (
+    cd "$tmp_dir/work/alpha-link"
+    export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/both.toml"
+
+    dry_out=$(a --dry-run -c)
+    case "$dry_out" in
+      *"harness: claude"*"model: opus"*"effort: high"*"command: fake-claude --model opus --effort high -c"*) ;;
+      *) fail "unexpected dry-run continue output: $dry_out" ;;
+    esac
+
+    actual=$(a -c 2>/dev/null)
+    expected=$(printf 'osc52=unset\nargc=5\narg=<--model>\narg=<opus>\narg=<--effort>\narg=<high>\narg=<-c>\n')
+    [ "$actual" = "$expected" ] || fail "continue interactive mismatch: $actual"
+
+    actual=$(a -c "follow up" 2>/dev/null)
+    expected=$(printf 'osc52=unset\nargc=8\narg=<--model>\narg=<opus>\narg=<--effort>\narg=<high>\narg=<-c>\narg=<-p>\narg=<-->\narg=<follow up>\n')
+    [ "$actual" = "$expected" ] || fail "continue one-shot mismatch: $actual"
+
+    actual=$(a -c -i "follow up" 2>/dev/null)
+    expected=$(printf 'osc52=unset\nargc=7\narg=<--model>\narg=<opus>\narg=<--effort>\narg=<high>\narg=<-c>\narg=<-->\narg=<follow up>\n')
+    [ "$actual" = "$expected" ] || fail "continue interactive-prompt mismatch: $actual"
+  )
 )
 
 test_dry_run_and_help_write_stdout_without_launching_harness() (
@@ -108,13 +210,19 @@ test_dry_run_and_help_write_stdout_without_launching_harness() (
 
   dry_out=$(a --dry-run "read brief")
   case "$dry_out" in
+    *"harness: agy"*"model: gemini-4-neon-high"*"command: fake-agy --model gemini-4-neon-high -p 'read brief'"*) ;;
+    *) fail "unexpected one-shot dry-run output: $dry_out" ;;
+  esac
+
+  dry_interactive_out=$(a --dry-run -i "read brief")
+  case "$dry_interactive_out" in
     *"harness: agy"*"model: gemini-4-neon-high"*"command: fake-agy --model gemini-4-neon-high -i 'read brief'"*) ;;
-    *) fail "unexpected dry-run output: $dry_out" ;;
+    *) fail "unexpected interactive dry-run output: $dry_interactive_out" ;;
   esac
 
   help_out=$(a --help)
   case "$help_out" in
-    *"Usage: a"*) ;;
+    *"Usage: a"*"-c, --continue"*"-i, --interactive"*) ;;
     *) fail "unexpected help output: $help_out" ;;
   esac
 
@@ -128,6 +236,11 @@ test_pi_selection_preserves_rex_osc52_wrapper_without_leaking_env() (
   expected=$(printf 'osc52=1\nargc=2\narg=<--model>\narg=<openai-codex/gpt-6.3-astra>\n')
   [ "$actual" = "$expected" ] || fail "pi wrapper was bypassed: $actual"
   [ "${PI_CLIPBOARD_OSC52-unset}" = unset ] || fail 'PI_CLIPBOARD_OSC52 leaked to parent shell'
+
+  actual=$(a "dispatch all open tasks" 2>/dev/null)
+  expected=$(printf 'osc52=1\nargc=5\narg=<--model>\narg=<openai-codex/gpt-6.3-astra>\narg=<-p>\narg=<-->\narg=<dispatch all open tasks>\n')
+  [ "$actual" = "$expected" ] || fail "pi one-shot wrapper mismatch: $actual"
+  [ "${PI_CLIPBOARD_OSC52-unset}" = unset ] || fail 'PI_CLIPBOARD_OSC52 leaked to parent shell after one-shot'
 )
 
 test_errors_return_nonzero_without_launching() (
@@ -164,6 +277,9 @@ test_errors_return_nonzero_without_launching() (
   }
 
   assert_error unknown_flag 2 "a: unknown option: --unknown-flag" a --unknown-flag
+  assert_error interactive_no_prompt 2 "a: -i/--interactive requires a prompt argument" a -i
+  assert_error interactive_long_no_prompt 2 "a: -i/--interactive requires a prompt argument" a --interactive
+  assert_error continue_interactive_no_prompt 2 "a: -i/--interactive requires a prompt argument" a -c -i
   assert_error extra_arg 2 "a: expected at most one prompt argument" a one two
   assert_error empty_prompt 2 "a: prompt must not be empty" a ""
   assert_error missing_config 1 "a: could not read config" run_with_config "$tmp_dir/configs/does-not-exist.toml"
@@ -175,8 +291,9 @@ test_errors_return_nonzero_without_launching() (
 )
 
 test_launches_available_harness_prints_stderr_notice_and_propagates_exit_code
-test_preserves_complex_prompt_with_prompt_flag_and_positional
+test_one_shot_and_interactive_prompts_preserve_complex_text_and_stdout_isolation
+test_continue_reuses_recorded_harness_across_symlinks_and_ignores_one_shot_and_dry_run
 test_dry_run_and_help_write_stdout_without_launching_harness
 test_pi_selection_preserves_rex_osc52_wrapper_without_leaking_env
 test_errors_return_nonzero_without_launching
-printf 'PASS: a shell function launching, prompts, dry-run, pi wrapper, and error handling\n'
+printf 'PASS: a shell function one-shot, interactive, continue, dry-run, pi wrapper, and error handling\n'

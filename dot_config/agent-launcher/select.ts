@@ -1,4 +1,5 @@
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
@@ -12,6 +13,9 @@ export interface HarnessConfig {
   command: string;
   modelFlag: string;
   promptFlag?: string;
+  printFlag?: string;
+  printPromptFlag?: string;
+  continueFlag?: string;
   effortFlag?: string;
   trustSettingsFlag?: string;
   trustedRoots?: string[];
@@ -27,7 +31,27 @@ export interface Selection {
 
 export interface ParsedArgs {
   mode: "launch" | "dry-run" | "help";
+  interactive?: boolean;
+  continueSession?: boolean;
   prompt?: string;
+}
+
+export interface SessionRecord {
+  cwd: string;
+  harness: string;
+  model: string;
+  effort?: string;
+  updatedAt: string;
+}
+
+export interface SessionStore {
+  read: (canonicalCwd: string) => SessionRecord | undefined;
+  write: (record: SessionRecord) => void;
+}
+
+export interface SelectOptions {
+  interactive?: boolean;
+  continueSession?: boolean;
 }
 
 export interface SelectorDeps {
@@ -36,6 +60,7 @@ export interface SelectorDeps {
   cwd?: string;
   homeDir?: string;
   realpath?: (path: string) => string;
+  sessionStore?: SessionStore;
 }
 
 export class UsageError extends Error {
@@ -46,16 +71,21 @@ export class UsageError extends Error {
 }
 
 const USAGE_TEXT = [
-  "Usage: a [--dry-run] [--] [prompt]",
+  "Usage: a [--dry-run] [-c|--continue] [-i|--interactive] [--] [prompt]",
   "",
   "Launch a random installed AI coding harness and model from TOML config.",
+  "With no prompt, starts an interactive session.",
+  "With a prompt, runs a non-interactive one-shot call (use -i to keep interactive).",
   "",
   "Options:",
-  "  --dry-run   Print the selected harness, model, and command without launching",
-  "  -h, --help  Show this help message",
+  "  -c, --continue     Continue the last interactive session recorded for this directory",
+  "  -i, --interactive  Start an interactive session with the given initial prompt",
+  "  --dry-run          Print the selected harness, model, and command without launching",
+  "  -h, --help         Show this help message",
   "",
   "Environment:",
-  "  AGENT_LAUNCHER_CONFIG  Override config path (default: $XDG_CONFIG_HOME/agent-launcher/config.toml)",
+  "  AGENT_LAUNCHER_CONFIG     Override config path (default: $XDG_CONFIG_HOME/agent-launcher/config.toml)",
+  "  AGENT_LAUNCHER_STATE_DIR  Override session state dir (default: $XDG_STATE_HOME/agent-launcher/sessions)",
 ].join("\n");
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -74,6 +104,9 @@ const ALLOWED_HARNESS_KEYS = new Set([
   "command",
   "model_flag",
   "prompt_flag",
+  "print_flag",
+  "print_prompt_flag",
+  "continue_flag",
   "effort_flag",
   "trust_settings_flag",
   "trusted_roots",
@@ -159,6 +192,27 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
       }
     }
 
+    const printFlag =
+      raw.print_flag === undefined
+        ? undefined
+        : requireNonEmptyString(raw.print_flag, `harnesses.${name}.print_flag`);
+
+    const printPromptFlag =
+      raw.print_prompt_flag === undefined
+        ? undefined
+        : requireNonEmptyString(raw.print_prompt_flag, `harnesses.${name}.print_prompt_flag`);
+
+    if (printFlag !== undefined && printPromptFlag !== undefined) {
+      throw new Error(
+        `Invalid config: harnesses.${name} cannot set both print_flag and print_prompt_flag`,
+      );
+    }
+
+    const continueFlag =
+      raw.continue_flag === undefined
+        ? undefined
+        : requireNonEmptyString(raw.continue_flag, `harnesses.${name}.continue_flag`);
+
     const effortFlag =
       raw.effort_flag === undefined
         ? undefined
@@ -203,6 +257,9 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
       command,
       modelFlag,
       promptFlag,
+      printFlag,
+      printPromptFlag,
+      continueFlag,
       effortFlag,
       models,
     };
@@ -216,6 +273,8 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
 
 export function parseCliArgs(args: string[]): ParsedArgs {
   let dryRun = false;
+  let interactiveFlag = false;
+  let continueSession = false;
   let endOfOptions = false;
   let prompt: string | undefined;
 
@@ -232,6 +291,14 @@ export function parseCliArgs(args: string[]): ParsedArgs {
         dryRun = true;
         continue;
       }
+      if (arg === "-i" || arg === "--interactive") {
+        interactiveFlag = true;
+        continue;
+      }
+      if (arg === "-c" || arg === "--continue") {
+        continueSession = true;
+        continue;
+      }
       if (arg.startsWith("-") && arg !== "-") {
         throw new UsageError(`unknown option: ${arg}`);
       }
@@ -246,10 +313,20 @@ export function parseCliArgs(args: string[]): ParsedArgs {
     prompt = arg;
   }
 
+  if (interactiveFlag && prompt === undefined) {
+    throw new UsageError("-i/--interactive requires a prompt argument");
+  }
+
   return {
     mode: dryRun ? "dry-run" : "launch",
+    interactive: prompt === undefined ? true : interactiveFlag,
+    continueSession,
     prompt,
   };
+}
+
+export function shouldRecordSession(parsed: ParsedArgs): boolean {
+  return parsed.mode === "launch" && parsed.interactive === true;
 }
 
 function pickUniform<T>(items: T[], rng: () => number): T {
@@ -303,15 +380,80 @@ export function selectAgent(
   harnesses: HarnessConfig[],
   prompt: string | undefined,
   deps: SelectorDeps,
+  options?: SelectOptions,
 ): Selection {
-  const eligible = harnesses.filter(harness => deps.which(harness.command) !== null);
-  if (eligible.length === 0) {
-    const names = harnesses.map(h => h.command).join(", ");
-    throw new Error(`no configured agent harnesses found on PATH (checked: ${names})`);
+  const isOneShot = prompt !== undefined && !(options?.interactive ?? false);
+  const continueSession = options?.continueSession ?? false;
+
+  let harness: HarnessConfig;
+  let model: ModelConfig;
+
+  if (continueSession) {
+    if (!deps.cwd || !deps.sessionStore) {
+      throw new Error("cannot continue session without a working directory and session store");
+    }
+    const realpathFn = deps.realpath ?? realpathSync;
+    const canonicalCwd = canonicalizePath(deps.cwd, realpathFn);
+    const record = deps.sessionStore.read(canonicalCwd);
+    if (!record) {
+      throw new Error(
+        `no previous session recorded for ${canonicalCwd} (start a session with a first)`,
+      );
+    }
+
+    const found = harnesses.find(h => h.name === record.harness);
+    if (!found) {
+      throw new Error(
+        `recorded harness "${record.harness}" for ${canonicalCwd} is no longer configured`,
+      );
+    }
+    if (deps.which(found.command) === null) {
+      throw new Error(
+        `recorded harness "${found.name}" (${found.command}) is not found on PATH`,
+      );
+    }
+    if (found.continueFlag === undefined) {
+      throw new Error(
+        `recorded harness "${found.name}" does not configure continue_flag`,
+      );
+    }
+    if (isOneShot && found.printFlag === undefined && found.printPromptFlag === undefined) {
+      throw new Error(
+        `recorded harness "${found.name}" does not support one-shot prompts`,
+      );
+    }
+
+    harness = found;
+    const matched = harness.models.find(m => m.name === record.model);
+    if (matched) {
+      model =
+        harness.effortFlag !== undefined
+          ? { name: matched.name, effort: record.effort ?? matched.effort }
+          : { name: matched.name };
+    } else {
+      model = pickUniform(harness.models, deps.rng);
+    }
+  } else {
+    const installed = harnesses.filter(h => deps.which(h.command) !== null);
+    if (installed.length === 0) {
+      const names = harnesses.map(h => h.command).join(", ");
+      throw new Error(`no configured agent harnesses found on PATH (checked: ${names})`);
+    }
+
+    const eligible = isOneShot
+      ? installed.filter(h => h.printFlag !== undefined || h.printPromptFlag !== undefined)
+      : installed;
+    if (eligible.length === 0) {
+      const names = installed.map(h => h.name).join(", ");
+      throw new Error(
+        `no configured agent harnesses on PATH support one-shot prompts (checked: ${names})`,
+      );
+    }
+
+    harness = pickUniform(eligible, deps.rng);
+    model = pickUniform(harness.models, deps.rng);
   }
 
-  const harness = pickUniform(eligible, deps.rng);
-  const model = pickUniform(harness.models, deps.rng);
   const argv = [harness.command, harness.modelFlag, model.name];
   if (harness.effortFlag !== undefined && model.effort !== undefined) {
     argv.push(harness.effortFlag, model.effort);
@@ -325,8 +467,18 @@ export function selectAgent(
     );
   }
 
+  if (continueSession && harness.continueFlag !== undefined) {
+    argv.push(harness.continueFlag);
+  }
+
   if (prompt !== undefined) {
-    if (harness.promptFlag !== undefined) {
+    if (isOneShot) {
+      if (harness.printPromptFlag !== undefined) {
+        argv.push(harness.printPromptFlag, prompt);
+      } else if (harness.printFlag !== undefined) {
+        argv.push(harness.printFlag, "--", prompt);
+      }
+    } else if (harness.promptFlag !== undefined) {
       argv.push(harness.promptFlag, prompt);
     } else {
       argv.push("--", prompt);
@@ -369,6 +521,84 @@ export function resolveConfigPath(
   return join(configHome, "agent-launcher", "config.toml");
 }
 
+export function resolveStateDir(
+  env: Record<string, string | undefined>,
+  homeDir: string,
+): string {
+  const override = env.AGENT_LAUNCHER_STATE_DIR?.trim();
+  if (override) {
+    return override;
+  }
+  const stateHome = env.XDG_STATE_HOME?.trim() || join(homeDir, ".local", "state");
+  return join(stateHome, "agent-launcher", "sessions");
+}
+
+function sessionFilePath(stateDir: string, canonicalCwd: string): string {
+  const digest = createHash("sha256").update(canonicalCwd).digest("hex");
+  return join(stateDir, `${digest}.json`);
+}
+
+export function createFileSessionStore(stateDir: string): SessionStore {
+  return {
+    read(canonicalCwd: string): SessionRecord | undefined {
+      const path = sessionFilePath(stateDir, canonicalCwd);
+      let rawText: string;
+      try {
+        rawText = readFileSync(path, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          return undefined;
+        }
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`could not read session state at ${path}: ${detail}`);
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`corrupt session state at ${path}: ${detail}`);
+      }
+
+      if (
+        !isPlainObject(parsed) ||
+        typeof parsed.cwd !== "string" ||
+        parsed.cwd.trim().length === 0 ||
+        typeof parsed.harness !== "string" ||
+        parsed.harness.trim().length === 0 ||
+        typeof parsed.model !== "string" ||
+        parsed.model.trim().length === 0 ||
+        typeof parsed.updatedAt !== "string" ||
+        parsed.updatedAt.trim().length === 0 ||
+        (parsed.effort !== undefined &&
+          (typeof parsed.effort !== "string" || parsed.effort.trim().length === 0))
+      ) {
+        throw new Error(`corrupt session state at ${path}: invalid record fields`);
+      }
+
+      const record: SessionRecord = {
+        cwd: parsed.cwd,
+        harness: parsed.harness,
+        model: parsed.model,
+        updatedAt: parsed.updatedAt,
+      };
+      if (parsed.effort !== undefined) {
+        record.effort = parsed.effort;
+      }
+      return record;
+    },
+
+    write(record: SessionRecord): void {
+      mkdirSync(stateDir, { recursive: true });
+      const target = sessionFilePath(stateDir, record.cwd);
+      const tmp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+      renameSync(tmp, target);
+    },
+  };
+}
+
 export function encodeArgv(argv: string[]): string {
   return argv.map(token => `${token}\0`).join("");
 }
@@ -391,17 +621,43 @@ if (import.meta.main) {
     }
 
     const harnesses = parseConfig(tomlSource);
-    const selection = selectAgent(harnesses, parsed.prompt, {
-      which: command => Bun.which(command),
-      rng: Math.random,
-      cwd: process.cwd(),
-      homeDir: homedir(),
-      realpath: realpathSync,
-    });
+    const cwd = process.cwd();
+    const stateDir = resolveStateDir(process.env, homedir());
+    const sessionStore = createFileSessionStore(stateDir);
+    const selection = selectAgent(
+      harnesses,
+      parsed.prompt,
+      {
+        which: command => Bun.which(command),
+        rng: Math.random,
+        cwd,
+        homeDir: homedir(),
+        realpath: realpathSync,
+        sessionStore,
+      },
+      {
+        interactive: parsed.interactive,
+        continueSession: parsed.continueSession,
+      },
+    );
 
     if (parsed.mode === "dry-run") {
       process.stdout.write(`${formatDryRun(selection)}\n`);
       process.exit(0);
+    }
+
+    if (shouldRecordSession(parsed)) {
+      const canonicalCwd = canonicalizePath(cwd, realpathSync);
+      const record: SessionRecord = {
+        cwd: canonicalCwd,
+        harness: selection.harness.name,
+        model: selection.model,
+        updatedAt: new Date().toISOString(),
+      };
+      if (selection.effort !== undefined) {
+        record.effort = selection.effort;
+      }
+      sessionStore.write(record);
     }
 
     process.stderr.write(`${formatLaunchNotice(selection)}\n`);

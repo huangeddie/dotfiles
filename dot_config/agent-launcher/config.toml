@@ -2,6 +2,8 @@
 command = "agy"
 model_flag = "--model"
 prompt_flag = "-i"
+print_prompt_flag = "-p"
+continue_flag = "-c"
 trust_settings_flag = "--settings"
 trusted_roots = [
   "~/.local/share/chezmoi",
@@ -16,6 +18,8 @@ models = [
 command = "claude"
 model_flag = "--model"
 effort_flag = "--effort"
+print_flag = "-p"
+continue_flag = "-c"
 # agent-fork: fork the latest session of the folder into a new session.
 fork_args = ["--continue", "--fork-session"]
 models = [
@@ -25,6 +29,8 @@ models = [
 [harnesses.pi]
 command = "pi"
 model_flag = "--model"
+print_flag = "-p"
+continue_flag = "-c"
 models = [
   "openai-codex/gpt-6.3-astra:high",
 ]
