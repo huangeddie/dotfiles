@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Push the current branch and fast-forward matching checkouts on Rex hosts."""
+
+# Send the receiver with the job: peers need only sh and Git. Repository data
+# travels as positional arguments, never as shell source.
+RECEIVER = r"""
+export GIT_TERMINAL_PROMPT=0
+cd -P "$HOME/$1" || exit 20
+root=$(git rev-parse --show-toplevel) || exit 20
+[ "$root" = "$PWD" ] || exit 20
+
+check_checkout() {
+    branch=$(git symbolic-ref -q HEAD) || exit 21
+    [ "$branch" = "refs/heads/$2" ] || exit 21
+    changes=$(git status --porcelain --untracked-files=normal --ignore-submodules=none) || exit 1
+    [ -z "$changes" ] || exit 22
+}
+
+check_checkout "$@"
+head=$(git rev-parse --verify HEAD) || exit 1
+[ "$head" != "$3" ] || exit 10
+remote=$(git config --get "branch.$2.remote") || remote=origin
+git fetch --no-tags --no-recurse-submodules -- "$remote" "refs/heads/$2" || exit 30
+[ "$(git rev-parse --verify FETCH_HEAD)" = "$3" ] || exit 23
+git merge-base --is-ancestor "$head" "$3" || exit 24
+
+# Fetch may have taken a while. Never merge a mutable ref or auto-stash.
+check_checkout "$@"
+[ "$(git rev-parse --verify HEAD)" = "$head" ] || exit 25
+git merge --ff-only --no-autostash --no-overwrite-ignore "$3" || exit 31
+[ "$(git rev-parse --verify HEAD)" = "$3" ] || exit 31
+"""
+
+
+def update_command(relative_path, branch, commit):
+    return ["sh", "-c", RECEIVER, "git-sync", relative_path, branch, commit]
+
+
+def result(code):
+    return {
+        0: "updated",
+        10: "already current",
+        20: "skipped: missing checkout",
+        21: "skipped: different branch or detached HEAD",
+        22: "skipped: uncommitted changes",
+        23: "skipped: remote tip differs from pushed commit",
+        24: "skipped: ahead or diverged",
+        25: "skipped: HEAD changed during fetch",
+        30: "failed: fetch",
+        31: "failed: fast-forward",
+    }.get(code, f"failed: exit {code}")
