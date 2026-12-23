@@ -9,6 +9,7 @@ import {
   formatLaunchNotice,
   parseCliArgs,
   parseConfig,
+  recordSession,
   resolveConfigPath,
   resolveStateDir,
   selectAgent,
@@ -1084,6 +1085,26 @@ describe("formatting, config path resolution, session store, and argv encoding",
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("recordSession warns instead of throwing when state storage is unwritable", () => {
+    const warnings: string[] = [];
+    const brokenStore: SessionStore = {
+      read: () => undefined,
+      write: () => {
+        throw new Error("EACCES: permission denied");
+      },
+    };
+    const record: SessionRecord = {
+      cwd: "/work/alpha",
+      harness: "agy",
+      model: "gemini-4-neon-high",
+      updatedAt: "2026-12-23T19:00:00.000Z",
+    };
+
+    expect(() => recordSession(brokenStore, record, msg => warnings.push(msg))).not.toThrow();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/warning.*session state.*EACCES/i);
   });
 
   test("resolves config path preferring AGENT_LAUNCHER_CONFIG then XDG_CONFIG_HOME then home", () => {

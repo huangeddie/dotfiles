@@ -599,6 +599,19 @@ export function createFileSessionStore(stateDir: string): SessionStore {
   };
 }
 
+export function recordSession(
+  store: SessionStore,
+  record: SessionRecord,
+  warn: (message: string) => void = message => process.stderr.write(`${message}\n`),
+): void {
+  try {
+    store.write(record);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    warn(`a: warning: could not record session state: ${detail}`);
+  }
+}
+
 export function encodeArgv(argv: string[]): string {
   return argv.map(token => `${token}\0`).join("");
 }
@@ -657,7 +670,7 @@ if (import.meta.main) {
       if (selection.effort !== undefined) {
         record.effort = selection.effort;
       }
-      sessionStore.write(record);
+      recordSession(sessionStore, record);
     }
 
     process.stderr.write(`${formatLaunchNotice(selection)}\n`);

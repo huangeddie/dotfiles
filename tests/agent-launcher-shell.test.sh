@@ -290,9 +290,26 @@ test_errors_return_nonzero_without_launching() (
   [ ! -s "$FAKE_LOG" ] || fail "error case launched harness: $(cat "$FAKE_LOG")"
 )
 
+test_unwritable_state_dir_warns_without_blocking_interactive_launch() (
+  not_a_dir="$tmp_dir/not-a-dir"
+  : > "$not_a_dir"
+  export AGENT_LAUNCHER_STATE_DIR="$not_a_dir"
+  export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/agy.toml"
+  stdout_file="$tmp_dir/unwritable.out"
+  stderr_file="$tmp_dir/unwritable.err"
+  a > "$stdout_file" 2> "$stderr_file"
+  expected=$(printf 'osc52=unset\nargc=2\narg=<--model>\narg=<gemini-4-neon-high>\n')
+  [ "$(cat "$stdout_file")" = "$expected" ] || fail "unwritable state dir blocked launch: $(cat "$stdout_file")"
+  case "$(cat "$stderr_file")" in
+    *"a: warning: could not record session state:"*"a: agy (gemini-4-neon-high)"*) ;;
+    *) fail "expected warning and launch notice on stderr, got: $(cat "$stderr_file")" ;;
+  esac
+)
+
 test_launches_available_harness_prints_stderr_notice_and_propagates_exit_code
 test_one_shot_and_interactive_prompts_preserve_complex_text_and_stdout_isolation
 test_continue_reuses_recorded_harness_across_symlinks_and_ignores_one_shot_and_dry_run
+test_unwritable_state_dir_warns_without_blocking_interactive_launch
 test_dry_run_and_help_write_stdout_without_launching_harness
 test_pi_selection_preserves_rex_osc52_wrapper_without_leaking_env
 test_errors_return_nonzero_without_launching
