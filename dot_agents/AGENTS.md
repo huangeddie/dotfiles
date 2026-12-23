@@ -116,6 +116,7 @@ All unit tests MUST have the following properties
   system tests.
 - **Deterministic**: If logic depends on random noise or concurrency, fix or
   fake them. You MUST NOT depend on sampling of any size to assert correctness.
+- **Non-trivial**: As opposed to tautological tests.
 
 ### Quality Assurance (QA)
 
@@ -155,9 +156,8 @@ journey is deemed very stable and declarative otherwise.
 
 ## Flagging
 
-- Any code smells you discover that misalign with our preferences stated above.
-- Redundant code that ought to be refactored at your discretion. Too DAMP
-  instead of DRY.
+- Any code smells that misalign with our preferences stated above or at your
+  discretion.
 
 ## Terminology
 
