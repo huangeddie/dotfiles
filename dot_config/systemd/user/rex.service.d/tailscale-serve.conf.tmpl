@@ -1,5 +1,9 @@
 [Service]
 ExecStart=
+{{- if has "personal" (get . "machineRoles" | default list) }}
 # "rex server tailscale on" lasts only until the server stops, so the node is
 # enabled here. %H is the hostname.
 ExecStart=/usr/bin/rex server run --log-format text --extra-listen tailnet-serve://%t/rex/serve.sock --tailscale --tailscale-hostname %H-rex
+{{- else }}
+ExecStart=/usr/bin/rex server run --log-format text --extra-listen tailnet-serve://%t/rex/serve.sock
+{{- end }}
