@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Push the current branch and fast-forward matching checkouts on Rex hosts."""
 
+import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+
 # Send the receiver with the job: peers need only sh and Git. Repository data
 # travels as positional arguments, never as shell source.
 RECEIVER = r"""
@@ -49,3 +56,95 @@ def result(code):
         30: "failed: fetch",
         31: "failed: fast-forward",
     }.get(code, f"failed: exit {code}")
+
+
+def rex(run, *args, wait=False):
+    # Rex wait returns the child's status, including the receiver's skip codes.
+    proc = run(["rex", *args], capture_output=True, text=True,
+               check=not wait, timeout=75 if wait else 15)
+    if wait and not proc.stdout:
+        raise RuntimeError("no exit status; job may still be running")
+    if "--json" in args:
+        return json.loads(proc.stdout)
+
+
+def update_host(run, label, local_id, command):
+    def remote(*args, **kwargs):
+        return rex(run, "-S", label, *args, **kwargs)
+
+    try:
+        # Host-list IDs identify saved entries, not the machine behind them.
+        if remote("whoami", "--json")["host_id"] == local_id:
+            return None
+        job = remote("new", "--keep-open", "--json", "--", *command)
+        session = job["session_id"]
+        block = job["initial_windows"][0]["block_ids"][0]
+        status = remote("wait", "-s", session, "--for", "60s", "--json", block, wait=True)
+        code = status["exit_code"]
+        remote("block", "close", "-s", session, block)
+        # Closing the last block leaves an empty session on Rex.
+        remaining = remote("session", "inspect", session, "--json")
+        # The inspect command itself appears as a connected CLI client.
+        clients = remaining.get("clients") or []
+        if not remaining.get("windows") and all(
+            client.get("info", {}).get("kind") == "cli" for client in clients
+        ):
+            remote("kill", session)
+        return code in (0, 10), result(code)
+    except subprocess.CalledProcessError as error:
+        return False, "failed: " + (error.stderr.strip() or "Rex unreachable")
+    except subprocess.TimeoutExpired:
+        return False, "timed out; check Rex before retrying"
+    except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as error:
+        return False, f"failed: {error}"
+
+
+def sync(run, home, dispatch):
+    def git(*args):
+        return run(["git", *args], check=True, text=True,
+                   stdout=subprocess.PIPE).stdout.rstrip("\n")
+
+    try:
+        root = Path(git("rev-parse", "--show-toplevel"))
+        branch = git("branch", "--show-current")
+        if not branch:
+            raise ValueError("detached HEAD")
+        if home not in root.parents or ".." in root.parts:
+            raise ValueError("checkout must be below your home directory")
+        sha = git("rev-parse", "--verify", "HEAD")
+        command = update_command(str(root.relative_to(home)), branch, sha)
+        run(["git", "push"], check=True)
+        print(f"pushed {branch} {sha[:8]}", flush=True)
+
+        local_id = rex(run, "whoami", "--json")["host_id"]
+        hosts = rex(run, "hosts", "--json")
+        labels = [entry["host"]["label"] for entry in hosts["hosts"]]
+    except subprocess.CalledProcessError as error:
+        if error.stderr:
+            print(error.stderr.strip(), file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+        print(f"git sync: {error}", file=sys.stderr)
+        return 1
+
+    def update(label):
+        return update_host(run, label, local_id, command)
+
+    complete = True
+    for warning in hosts.get("warnings") or []:
+        print(f"Rex: {warning}", file=sys.stderr)
+        complete = False
+    for label, outcome in zip(labels, dispatch(update, labels)):
+        if outcome is not None:
+            success, message = outcome
+            print(f"{label}: {message}", flush=True)
+            complete &= success
+    return 0 if complete else 1
+
+
+if __name__ == "__main__":
+    if sys.argv[1:]:
+        print("Usage: git sync\n\n" + __doc__)
+        sys.exit(0 if sys.argv[1:] in (["--help"], ["-h"]) else 2)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        sys.exit(sync(subprocess.run, Path.home().resolve(), pool.map))
