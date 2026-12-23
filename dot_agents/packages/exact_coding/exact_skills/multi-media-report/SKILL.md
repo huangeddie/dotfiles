@@ -6,4 +6,4 @@ description:
 disable-model-invocation: true
 ---
 
-Serve it through Tailscale if available.
+Serve it on our Tailnet if available.
