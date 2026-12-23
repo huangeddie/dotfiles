@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Contract of the maintain skill with the watcher that launches it and parses
-# its ledgers. Reads one file; runs nothing. Run with bash or zsh.
+# its ledgers. Reads the skill's files; runs nothing. Run with bash or zsh.
 set -eu
 
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
@@ -71,10 +71,18 @@ test_hidden_skills_are_named_as_files_to_read() {
   done
 }
 
+test_report_instructions_are_a_file_the_skill_names() {
+  has '`resources/report.md`' ||
+    fail 'the skill must name resources/report.md as a file to read'
+  [ -s "$(dirname "$skill")/resources/report.md" ] ||
+    fail 'missing or empty file: resources/report.md'
+}
+
 test_frontmatter_names_the_skill_and_describes_it
 test_skill_stays_visible_to_agents_so_the_watcher_can_invoke_it
 test_skill_fits_in_one_read
 test_every_ledger_line_kind_is_given_verbatim
 test_fixed_message_is_given_verbatim
 test_hidden_skills_are_named_as_files_to_read
-printf 'PASS: maintain skill frontmatter, size, ledger lines and message\n'
+test_report_instructions_are_a_file_the_skill_names
+printf 'PASS: maintain skill frontmatter, size, ledger lines, message and files\n'
