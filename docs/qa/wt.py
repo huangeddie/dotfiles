@@ -218,10 +218,12 @@ def verify_force_and_dirty_protection(root):
     repo = setup(root, "force")
     path = Path(wt(repo, "new", "topic"))
     (path / "untracked").write_text("do not lose\n")
+    assert wt(repo, "_complete", "rm") == "topic"
     wt(repo, "remove", "topic", ok=False)
     wt(repo, "merge", "topic", ok=False)
     assert (path / "untracked").exists()
     git(repo, "worktree", "lock", str(path))
+    assert wt(repo, "_complete", "remove") == ""
     wt(repo, "remove", "topic", "--force", ok=False)
     git(repo, "worktree", "unlock", str(path))
     wt(repo, "remove", "topic", "--force")
@@ -283,7 +285,8 @@ def verify_listing_and_existing_checkouts(root):
     git(repo, "worktree", "add", "-qb", "feature/a", str(manual))
     git(repo, "worktree", "add", "-q", "--detach", str(detached))
     git(repo, "branch", "unoccupied")
-    listed = [line.split(None, 2) for line in wt(manual, "list").splitlines()]
+    *listed, total = [line.split(None, 2) for line in wt(manual, "list").splitlines()]
+    assert len(total) == 2 and total[0] == "total", total
     assert all(len(cols) == 3 and cols[1] not in ("", "-") for cols in listed), listed
     assert {(branch, path) for branch, _, path in listed} == {
         ("trunk", str(repo)), ("feature/a", str(manual)), ("(detached)", str(detached))}
@@ -327,7 +330,8 @@ def verify_list_all_across_projects(root):
     try:
         output = wt(outside, "list", "--all")
         assert output == wt(outside, "list", "-a") == wt(outside, "ls", "-a")
-        rows = [line.split(None, 3) for line in output.splitlines()]
+        *rows, total = [line.split(None, 3) for line in output.splitlines()]
+        assert len(total) == 2 and total[0] == "total", total
         assert all(len(cols) == 4 and cols[2] not in ("", "-") for cols in rows), rows
         stripped = [(p, b, path) for p, b, _, path in rows]
         assert stripped[0] == ("alpha-proj", "trunk", str(alpha)), rows

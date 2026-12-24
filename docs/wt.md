@@ -88,6 +88,9 @@ wt merge feature
   checkouts to be clean, with no merge/rebase/cherry-pick/bisect in progress.
   It uses `git merge --no-ff` with a Conventional Commit message. If already
   merged, Git does not create an extra commit. Cleanup happens only on success.
+- Bash and Zsh complete managed sandbox branches in the current repository for
+  `wt rm` and `wt remove`, including after `--force`. Dirty and unmerged sandboxes
+  are suggested even when removal would require `--force`.
 - Normal removal (`remove`, alias `rm`) requires the branch tip to be an ancestor of the recorded
   base, plus a clean worktree. Tracked changes and untracked files are protected.
   **Ignored files (such as build outputs) are disposable and removed**, matching

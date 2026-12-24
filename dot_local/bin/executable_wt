@@ -80,15 +80,27 @@ class Worktrees:
             raise ValueError(f"Missing local base branch: {base}")
         return self.repo.create(branch, base, name)
 
+    def remove_branches(self):
+        # Share one Git snapshot across candidates; leave merge and dirty checks to remove.
+        records = self.repo.records()
+        checkouts = self.repo.worktrees()
+        for branch in records:
+            try:
+                self._managed(branch, records, checkouts)
+            except ValueError:
+                continue
+            yield branch
+
     def managed(self, branch, clearing=()):
         branch = branch or self.repo.current_branch()
-        records = self.repo.records()
+        return self._managed(branch, self.repo.records(), self.repo.worktrees(), clearing)
+
+    def _managed(self, branch, records, checkouts, clearing=()):
         record = records.get(branch)
         if (not isinstance(record, dict) or set(record) not in ({"base", "path"}, {"base", "path", "name"})
                 or not all(isinstance(v, str) and v for v in record.values())
                 or record["base"] == branch):
             raise ValueError(f"Not a valid wt-managed branch: {branch or '(detached)'}")
-        checkouts = self.repo.worktrees()
         matches = [c for c in checkouts if c.branch == branch]
         if len(matches) != 1 or matches[0] == checkouts[0]:
             raise ValueError("Only a managed linked worktree can be removed.")
@@ -506,8 +518,10 @@ def main(argv=None, repository_factory=GitRepository):
     if argv == ["_rename-tab"]:
         rename_tab(Worktrees(repository_factory()).title(), os.environ, run_tab_command)
         return 0
-    if argv == ["_complete", "cd"]:
-        for branch in Worktrees(repository_factory()).cd_branches():
+    if len(argv) == 2 and argv[0] == "_complete" and argv[1] in ("cd", "rm", "remove"):
+        worktrees = Worktrees(repository_factory())
+        branches = worktrees.cd_branches() if argv[1] == "cd" else worktrees.remove_branches()
+        for branch in branches:
             print(branch)
         return 0
     parser = argparse.ArgumentParser(description="Create, list, navigate, merge, and remove Git worktrees.")

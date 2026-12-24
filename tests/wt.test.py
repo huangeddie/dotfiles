@@ -1,5 +1,5 @@
 """Unit tests: Git, filesystem, and temporary names are replaced by a stateful fake."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import runpy
@@ -849,6 +849,18 @@ class CliTest(unittest.TestCase):
         with redirect_stderr(stderr):
             status = script["main"](list(argv), repository_factory=lambda: self.repo)
         return status, stderr.getvalue()
+
+    def test_removal_completion_only_suggests_managed_targets_including_unmerged_work(self):
+        self.repo.dirty_paths.add("/tmp/wt-fixed/repo")
+        self.repo.checkouts.append(Checkout("/manual", "release"))
+        self.repo.metadata["gone"] = {"base": "trunk", "path": "/cache/wt/gone"}
+        self.repo.metadata["locked"] = {"base": "trunk", "path": "/cache/wt/locked"}
+        self.repo.checkouts.append(Checkout("/cache/wt/locked", "locked", locked=True))
+        for command in ("rm", "remove"):
+            with self.subTest(command=command), redirect_stdout(io.StringIO()) as output:
+                self.run_cli("_complete", command)
+                self.assertEqual(output.getvalue().splitlines(), ["topic"])
+                self.assertEqual(self.repo.events, [])
 
     def test_rm_alias_removes_merged_branch(self):
         self.repo.ancestors.add(("topic", "trunk"))

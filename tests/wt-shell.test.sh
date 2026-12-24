@@ -15,8 +15,13 @@ command() {
     title_calls=$((title_calls + 1))
     return "$title_exit"
   fi
-  if [ "$#" = 3 ] && [ "$1" = wt ] && [ "$2" = _complete ] && [ "$3" = cd ]; then
-    printf 'called\n' >> "$complete_log"
+  if [ "$#" = 3 ] && [ "$1" = wt ] && [ "$2" = _complete ]; then
+    printf '%s\n' "$3" >> "$complete_log"
+    case "$3" in
+      rm|remove) printf 'feature/a\nother\n'; return 0 ;;
+      cd) ;;
+      *) fail 'unknown completion command' ;;
+    esac
     if [ -n "$complete_output" ]; then
       printf '%s\n' "$complete_output"
     fi
@@ -250,6 +255,41 @@ feature/b'
   fi
 }
 
+test_removal_completion_suggests_branches_only_in_the_branch_position() {
+  for subcommand in rm remove; do
+    reset
+    if [ -n "${BASH_VERSION:-}" ]; then
+      COMP_WORDS=(wt "$subcommand" feat)
+      COMP_CWORD=2
+      _wt_complete
+      [ "${COMPREPLY[*]}" = feature/a ] || fail "$subcommand did not complete matching branches"
+      COMP_WORDS=(wt "$subcommand" --force '')
+      COMP_CWORD=3
+      _wt_complete
+      [ "${COMPREPLY[*]}" = 'feature/a other' ] || fail "$subcommand did not complete after --force"
+      COMP_WORDS=(wt "$subcommand" feature/a '')
+      _wt_complete
+      [ "${#COMPREPLY[@]}" = 0 ] || fail "$subcommand suggested a second branch"
+    else
+      compadd_result=''
+      compadd() { eval "compadd_result=\${(j:,:)$3}"; }
+      words=(wt "$subcommand" '')
+      CURRENT=3
+      _wt_zsh_complete
+      [ "$compadd_result" = 'feature/a,other' ] || fail "$subcommand did not complete branches"
+      compadd_result=''
+      words=(wt "$subcommand" --force '')
+      CURRENT=4
+      _wt_zsh_complete
+      [ "$compadd_result" = 'feature/a,other' ] || fail "$subcommand did not complete after --force"
+      words=(wt "$subcommand" feature/a '')
+      _wt_zsh_complete
+      unset -f compadd
+    fi
+    [ "$(complete_call_count)" = 2 ] || fail "$subcommand queried branches outside the branch position"
+  done
+}
+
 test_cd_completion_ignores_other_subcommands_positions_and_errors() {
   if [ -n "${BASH_VERSION:-}" ]; then
     reset
@@ -316,5 +356,6 @@ test_failed_navigation_does_not_rename_tabs
 test_title_failure_does_not_fail_successful_navigation
 test_list_and_help_do_not_rename_tabs
 test_cd_completion_suggests_matching_worktree_branches
+test_removal_completion_suggests_branches_only_in_the_branch_position
 test_cd_completion_ignores_other_subcommands_positions_and_errors
 printf 'PASS: wt shell navigation, forwarding, help, completion, and failure propagation\n'
