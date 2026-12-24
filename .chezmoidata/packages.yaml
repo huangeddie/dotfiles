@@ -43,6 +43,8 @@ packages:
       linux:
         custom:
           executable: "bun"
+          # Bun skips editing shell profiles if its new binary is on PATH.
+          setup: 'export PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"'
           install: |-
             curl -fsSL https://bun.com/install | bash
         order: 50
@@ -52,14 +54,16 @@ packages:
       darwin:
         custom:
           executable: "cargo"
+          setup: 'export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"'
           install: |-
-            curl https://sh.rustup.rs -sSf | sh
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path
         order: 10
       linux:
         custom:
           executable: "cargo"
+          setup: 'export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"'
           install: |-
-            curl https://sh.rustup.rs -sSf | sh
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path
         order: 60
   chezmoi:
     role: base

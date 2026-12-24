@@ -50,6 +50,58 @@ printf '%s\n' installed-missing before-failure \
   >"$test_root/expected-install.log"
 diff -u "$test_root/expected-install.log" "$install_log"
 
+# Rex jobs don't source .bashrc. Exercise the catalog recipes with a bare PATH
+# both before and after installation, without reaching the network.
+profile_bin="$test_root/profile-bin"
+mkdir -p "$profile_bin"
+for cmd in sh bash chmod; do ln -s "$(command -v "$cmd")" "$profile_bin/$cmd"; done
+cat >"$profile_bin/curl" <<'SH'
+#!/bin/sh
+: > "$HOME/download"
+case "$*" in
+  *bun.com/install*)
+    # Bun adds PATH to the profile only if it can't find its new executable.
+    echo ': > "$HOME/.bun/bin/bun"
+chmod +x "$HOME/.bun/bin/bun"
+command -v bun >/dev/null || echo bun >> "$HOME/.bash_profile"' ;;
+  *sh.rustup.rs*)
+    echo 'case " $* " in *" --no-modify-path "*) ;; *) echo cargo >> "$HOME/.bash_profile" ;; esac' ;;
+  *) exit 97 ;;
+esac
+SH
+chmod +x "$profile_bin/curl"
+
+run_recipe() {
+  env -i HOME="$profile_home" PATH="$profile_bin" \
+    /bin/bash -eo pipefail "$profile_home/install.sh" >/dev/null
+}
+
+for pair in linux.bun linux.cargo darwin.cargo; do
+  tool=${pair#*.}
+  profile_home="$test_root/$pair"
+  mkdir -p "$profile_home/.$tool/bin"
+  recipe=".packages.$tool.install.${pair%.*}.custom"
+  chezmoi --config "$empty_config" --source "$source_dir" execute-template \
+    "{{ template \"install-custom-packages.sh.tmpl\" (list (set $recipe \"name\" \"$tool\")) }}" >"$profile_home/install.sh"
+  touch "$profile_home/.$tool/bin/$tool"
+  chmod +x "$profile_home/.$tool/bin/$tool"
+  run_recipe
+  if [[ -e "$profile_home/download" ]]; then
+    echo "$pair reinstalled an existing user-local tool" >&2
+    exit 1
+  fi
+  rm "$profile_home/.$tool/bin/$tool"
+  run_recipe
+  if [[ ! -e "$profile_home/download" ]]; then
+    echo "$pair skipped a missing tool" >&2
+    exit 1
+  fi
+  if [[ -e "$profile_home/.bash_profile" ]]; then
+    echo "$pair modified a managed shell profile on first install" >&2
+    exit 1
+  fi
+done
+
 metadata_template="$test_root/metadata.tmpl"
 cat >"$metadata_template" <<'TMPL'
 #!/usr/bin/env bash
