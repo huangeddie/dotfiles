@@ -1,14 +1,23 @@
-{{- if eq .chezmoi.os "linux" -}}
 {{- $plan := includeTemplate "resolve-packages.tmpl" . | fromJson -}}
+{{- $selected := has "hex" $plan.homebrew.casks -}}
 {{- range $plan.custom -}}
-{{- if eq .name "hex" -}}
+{{- if eq .name "hex" -}}{{- $selected = true -}}{{- end -}}
+{{- end -}}
+{{- if $selected -}}
 #!/bin/sh
 set -eu
 
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:$PATH{{ if eq .chezmoi.os "darwin" }}:/opt/homebrew/bin{{ end }}"
+if ! command -v hex >/dev/null 2>&1; then
+  echo "Skipped Hex configuration because the hex command is missing" >&2
+  exit 0
+fi
+
 hex settings apply - <<'JSON'
 {
+{{- if eq .chezmoi.os "linux" }}
   "labs.gnome_clipboard_restore": true,
+{{- end }}
   "labs.keep_on_clipboard": false
 }
 JSON
@@ -19,5 +28,3 @@ hex vocabulary add tailnet --sounds-like telnet || {
   echo "Skipped Hex vocabulary because Hex is not running" >&2
 }
 {{ end -}}
-{{- end -}}
-{{- end -}}
