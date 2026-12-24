@@ -1,0 +1,17 @@
+{{- if eq .chezmoi.os "linux" -}}
+{{- $plan := includeTemplate "resolve-packages.tmpl" . | fromJson -}}
+{{- range $plan.custom -}}
+{{- if eq .name "hex" -}}
+#!/bin/sh
+set -eu
+
+export PATH="$HOME/.local/bin:$PATH"
+hex settings apply - <<'JSON'
+{
+  "labs.gnome_clipboard_restore": true,
+  "labs.keep_on_clipboard": false
+}
+JSON
+{{ end -}}
+{{- end -}}
+{{- end -}}
