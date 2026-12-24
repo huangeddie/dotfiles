@@ -517,6 +517,12 @@ packages:
     install:
       darwin:
         brew: "vips"
+  wl-clipboard:
+    role: personal
+    install:
+      linux:
+        # Hex uses wl-copy to paste dictation on Wayland.
+        apt: ["wl-clipboard"]
   xcodegen:
     role: personal
     install:
@@ -541,4 +547,4 @@ packages:
 
 packageRemovals:
   linux:
-    apt: ["ghostty", "lazygit", "libxkbcommon-dev", "neovim", "pipewire-alsa", "wl-clipboard", "ydotool"]
+    apt: ["ghostty", "lazygit", "libxkbcommon-dev", "neovim", "pipewire-alsa", "ydotool"]
