@@ -12,7 +12,12 @@ hex settings apply - <<'JSON'
   "labs.keep_on_clipboard": false
 }
 JSON
-hex vocabulary add tailnet --sounds-like telnet
+# Unlike settings, vocabulary needs a running Hex; exit 3 means it isn't.
+hex vocabulary add tailnet --sounds-like telnet || {
+  status=$?
+  [ "$status" -eq 3 ] || exit "$status"
+  echo "Skipped Hex vocabulary because Hex is not running" >&2
+}
 {{ end -}}
 {{- end -}}
 {{- end -}}
