@@ -1,0 +1,13 @@
+{{- if and (eq .chezmoi.os "linux")
+           (eq (dig "osRelease" "id" "" .chezmoi) "ubuntu")
+           (has "gaming" (get . "machineRoles" | default list)) -}}
+# The Bose speakers hum when the onboard analog output suspends.
+monitor.alsa.rules = [
+  {
+    matches = [ { node.name = "alsa_output.pci-0000_0d_00.4.analog-stereo" } ]
+    actions = {
+      update-props = { session.suspend-timeout-seconds = 0 }
+    }
+  }
+]
+{{ end -}}
