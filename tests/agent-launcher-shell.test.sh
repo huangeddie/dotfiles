@@ -194,7 +194,7 @@ test_continue_reuses_recorded_harness_across_symlinks_and_ignores_one_shot_and_d
     [ "$actual" = "$expected" ] || fail "continue interactive mismatch: $actual"
 
     actual=$(a -c "follow up" 2>/dev/null)
-    expected=$(printf 'osc52=unset\nargc=8\narg=<--model>\narg=<opus>\narg=<--effort>\narg=<high>\narg=<-c>\narg=<-p>\narg=<-->\narg=<follow up>\n')
+    expected=$(printf 'osc52=unset\nargc=8\narg=<--model>\narg=<opus>\narg=<--effort>\narg=<high>\narg=<-p>\narg=<-c>\narg=<-->\narg=<follow up>\n')
     [ "$actual" = "$expected" ] || fail "continue one-shot mismatch: $actual"
 
     actual=$(a -c -i "follow up" 2>/dev/null)

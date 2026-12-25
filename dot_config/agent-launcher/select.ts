@@ -8,14 +8,17 @@ export interface ModelConfig {
   effort?: string;
 }
 
+/** One argv token, or several for CLIs that use subcommands (`resume --last`). */
+export type Flag = string | string[];
+
 export interface HarnessConfig {
   name: string;
   command: string;
   modelFlag: string;
   promptFlag?: string;
-  printFlag?: string;
+  printFlag?: Flag;
   printPromptFlag?: string;
-  continueFlag?: string;
+  continueFlag?: Flag;
   effortFlag?: string;
   trustSettingsFlag?: string;
   trustedRoots?: string[];
@@ -97,6 +100,16 @@ function requireNonEmptyString(value: unknown, label: string): string {
     throw new Error(`Invalid config: ${label} must be a non-empty string`);
   }
   return value.trim();
+}
+
+function requireFlag(value: unknown, label: string): Flag {
+  if (!Array.isArray(value)) {
+    return requireNonEmptyString(value, label);
+  }
+  if (value.length === 0) {
+    throw new Error(`Invalid config: ${label} must not be an empty array`);
+  }
+  return value.map((item, idx) => requireNonEmptyString(item, `${label}[${idx}]`));
 }
 
 const ALLOWED_ROOT_KEYS = new Set(["harnesses"]);
@@ -195,7 +208,7 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
     const printFlag =
       raw.print_flag === undefined
         ? undefined
-        : requireNonEmptyString(raw.print_flag, `harnesses.${name}.print_flag`);
+        : requireFlag(raw.print_flag, `harnesses.${name}.print_flag`);
 
     const printPromptFlag =
       raw.print_prompt_flag === undefined
@@ -211,7 +224,7 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
     const continueFlag =
       raw.continue_flag === undefined
         ? undefined
-        : requireNonEmptyString(raw.continue_flag, `harnesses.${name}.continue_flag`);
+        : requireFlag(raw.continue_flag, `harnesses.${name}.continue_flag`);
 
     const effortFlag =
       raw.effort_flag === undefined
@@ -467,8 +480,12 @@ export function selectAgent(
     );
   }
 
+  // Print comes before continue so subcommands nest: `codex exec resume --last`.
+  if (isOneShot && harness.printFlag !== undefined) {
+    argv.push(...[harness.printFlag].flat());
+  }
   if (continueSession && harness.continueFlag !== undefined) {
-    argv.push(harness.continueFlag);
+    argv.push(...[harness.continueFlag].flat());
   }
 
   if (prompt !== undefined) {
@@ -476,7 +493,7 @@ export function selectAgent(
       if (harness.printPromptFlag !== undefined) {
         argv.push(harness.printPromptFlag, prompt);
       } else if (harness.printFlag !== undefined) {
-        argv.push(harness.printFlag, "--", prompt);
+        argv.push("--", prompt);
       }
     } else if (harness.promptFlag !== undefined) {
       argv.push(harness.promptFlag, prompt);

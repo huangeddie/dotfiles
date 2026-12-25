@@ -26,11 +26,13 @@ models = [
   { name = "opus", effort = "high" },
 ]
 
-[harnesses.pi]
-command = "pi"
+[harnesses.codex]
+command = "codex"
 model_flag = "--model"
-print_flag = "-p"
-continue_flag = "-c"
+# Interactive codex has no --effort, so effort names a ~/.codex/<effort>.config.toml profile.
+effort_flag = "--profile"
+print_flag = ["exec", "--skip-git-repo-check"]
+continue_flag = ["resume", "--last"]
 models = [
-  "openai-codex/gpt-6.3-astra:high",
+  { name = "gpt-6.3-astra", effort = "high" },
 ]

@@ -50,7 +50,7 @@ and gives the command as `fork_input`.
 - Claude uses `--continue --fork-session`, which forks the latest session of
   the folder. With two Claude sessions in one folder it can fork the other one.
 - A harness with `{id}` can fork only after something wrote its session record.
-- Pi is not set up: `pi --fork` needs a session ID that nothing records yet.
+- Codex is not set up: it has no `fork_args` in the agent-launcher config.
 
 ## Tests
 

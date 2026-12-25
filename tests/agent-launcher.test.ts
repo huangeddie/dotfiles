@@ -97,12 +97,12 @@ describe("parseConfig", () => {
     ]);
   });
 
-  test("parses the checked-in starter config with agy, claude, and pi", () => {
+  test("parses the checked-in starter config with agy, claude, and codex", () => {
     const configPath = join(import.meta.dir, "..", "dot_config", "agent-launcher", "config.toml");
     const harnesses = parseConfig(readFileSync(configPath, "utf8"));
     const byName = new Map(harnesses.map(h => [h.name, h]));
 
-    expect([...byName.keys()]).toEqual(["agy", "claude", "pi"]);
+    expect([...byName.keys()]).toEqual(["agy", "claude", "codex"]);
     expect(byName.get("agy")?.promptFlag).toBe("-i");
     expect(byName.get("agy")?.printPromptFlag).toBe("-p");
     expect(byName.get("agy")?.printFlag).toBeUndefined();
@@ -119,11 +119,11 @@ describe("parseConfig", () => {
     expect(byName.get("claude")?.printPromptFlag).toBeUndefined();
     expect(byName.get("claude")?.continueFlag).toBe("-c");
     expect(byName.get("claude")?.models.length).toBeGreaterThan(0);
-    expect(byName.get("pi")?.promptFlag).toBeUndefined();
-    expect(byName.get("pi")?.printFlag).toBe("-p");
-    expect(byName.get("pi")?.printPromptFlag).toBeUndefined();
-    expect(byName.get("pi")?.continueFlag).toBe("-c");
-    expect(byName.get("pi")?.models.length).toBeGreaterThan(0);
+    expect(byName.get("codex")?.promptFlag).toBeUndefined();
+    expect(byName.get("codex")?.printFlag).toEqual(["exec", "--skip-git-repo-check"]);
+    expect(byName.get("codex")?.printPromptFlag).toBeUndefined();
+    expect(byName.get("codex")?.continueFlag).toEqual(["resume", "--last"]);
+    expect(byName.get("codex")?.models.length).toBeGreaterThan(0);
   });
 
   test("rejects conflicting or blank print_flag, print_prompt_flag, and continue_flag", () => {
@@ -163,6 +163,17 @@ describe("parseConfig", () => {
         models = ["gemini"]
       `),
     ).toThrow(/agy.*continue_flag/i);
+
+    for (const value of ["[]", '["resume", " "]', '["resume", 1]']) {
+      expect(() =>
+        parseConfig(`
+          [harnesses.codex]
+          command = "codex"
+          continue_flag = ${value}
+          models = ["gpt"]
+        `),
+      ).toThrow(/codex.*continue_flag/i);
+    }
   });
 
   test("parses table model entries with effort alongside plain string models", () => {
@@ -691,8 +702,8 @@ describe("selectAgent", () => {
       "opus",
       "--effort",
       "high",
-      "-c",
       "-p",
+      "-c",
       "--",
       "continue step 3",
     ]);
@@ -716,6 +727,34 @@ describe("selectAgent", () => {
       "--",
       "continue step 3",
     ]);
+  });
+
+  test("places subcommand-style print flags before continue flags", () => {
+    const codex: HarnessConfig = {
+      name: "codex",
+      command: "codex",
+      modelFlag: "--model",
+      printFlag: ["exec", "--skip-git-repo-check"],
+      continueFlag: ["resume", "--last"],
+      models: [{ name: "gpt" }],
+    };
+    const { store } = fakeSessionStore({
+      "/work": { cwd: "/work", harness: "codex", model: "gpt", updatedAt: "2026-12-25T00:00:00.000Z" },
+    });
+    const deps: SelectorDeps = {
+      which: fakeWhich(["codex"]),
+      rng: sequenceRng([]),
+      cwd: "/work",
+      realpath: p => p,
+      sessionStore: store,
+    };
+    const argv = (interactive: boolean) =>
+      selectAgent([codex], "go", deps, { interactive, continueSession: true }).argv;
+
+    expect(argv(false)).toEqual([
+      "codex", "--model", "gpt", "exec", "--skip-git-repo-check", "resume", "--last", "--", "go",
+    ]);
+    expect(argv(true)).toEqual(["codex", "--model", "gpt", "resume", "--last", "--", "go"]);
   });
 
   test("continue falls back to a configured model on the same harness when the recorded model was retired", () => {
