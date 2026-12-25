@@ -607,34 +607,24 @@ class TabTitleTest(unittest.TestCase):
     def setUp(self):
         self.calls = []
         self.rex = {"REX_SESSION": "session:ours", "REX_BLOCK": "block:ours"}
-        self.herdr = {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_TAB_ID": "w1:t1"}
         self.rex_response = {"session_id": "session:ours", "block": {
             "block_id": "block:ours", "window_id": "window:ours"}}
-        self.herdr_response = {"id": "request", "result": {"type": "pane_current", "pane": {
-            "pane_id": "w2:p2", "terminal_id": "terminal", "workspace_id": "w2",
-            "tab_id": "w2:t3", "focused": False, "agent_status": "idle", "revision": 1}}}
 
     def execute(self, command):
         self.calls.append(command)
         if "inspect" in command:
             return json.dumps(self.rex_response)
-        if "current" in command:
-            return json.dumps(self.herdr_response)
         return ""
 
     def rename(self, environment):
         script["rename_tab"]("feature/a", environment, self.execute)
 
-    def test_saved_display_name_is_passed_intact_to_each_multiplexer(self):
+    def test_saved_display_name_is_passed_intact_to_rex(self):
         repo = Repository()
         repo.create("foo-bar", "trunk", "Foo Bar")
         repo.current = "foo-bar"
-        for environment in (self.rex, self.herdr):
-            with self.subTest(environment=environment):
-                self.calls.clear()
-                script["rename_tab"](Worktrees(repo).title(), environment, self.execute)
-                self.assertTrue(self.calls)
-                self.assertEqual(self.calls[-1][-1], "Foo Bar")
+        script["rename_tab"](Worktrees(repo).title(), self.rex, self.execute)
+        self.assertEqual(self.calls[-1][-1], "Foo Bar")
 
     def test_legacy_unmanaged_and_detached_checkouts_fall_back_to_branch(self):
         repo = Repository()
@@ -663,19 +653,8 @@ class TabTitleTest(unittest.TestCase):
             ["rex", "--autostart=false", "--timeout", "2s", "window", "rename",
              "-s", "session:ours", "--", "window:ours", "feature/a"]])
 
-    def test_herdr_resolves_current_tab_instead_of_stale_inherited_tab_id(self):
-        self.rename(self.herdr)
-        self.assertEqual(self.calls, [
-            ["herdr", "pane", "current", "--current"],
-            ["herdr", "tab", "rename", "--", "w2:t3", "feature/a"]])
-
-    def test_nested_herdr_takes_precedence_over_outer_rex(self):
-        self.rename(dict(self.rex, **self.herdr))
-        self.assertEqual([command[0] for command in self.calls], ["herdr", "herdr"])
-
     def test_incomplete_context_does_not_guess_a_focused_target(self):
-        for environment in ({"REX_SESSION": "session:ours"}, {"REX_BLOCK": "block:ours"},
-                            {"HERDR_ENV": "1"}, dict(self.rex, HERDR_ENV="1")):
+        for environment in ({"REX_SESSION": "session:ours"}, {"REX_BLOCK": "block:ours"}):
             with self.subTest(environment=environment):
                 self.rename(environment)
                 self.assertEqual(self.calls, [])

@@ -12,8 +12,8 @@ fwd() {
 }
 
 alias sd='ssh desktop'
-alias sm="ssh mac 'herdr; exec \"\$SHELL\" -l'"
-alias mm="mosh mac -- sh -c 'herdr; exec \"\$SHELL\" -l'"
+alias sm='ssh mac'
+alias mm='mosh mac'
 
 # Version control
 wt() {
@@ -35,7 +35,7 @@ wt() {
   destination=${destination%.}
   destination=${destination%$'\n'}
   builtin cd -- "$destination" || return $?
-  if [ "${HERDR_ENV:-}" = 1 ] || [ -n "${REX_SESSION:-}" ]; then
+  if [ -n "${REX_SESSION:-}" ]; then
     command wt _rename-tab >/dev/null 2>&1 || :
   fi
   return 0
@@ -130,9 +130,9 @@ a() {
 }
 
 # Multiplexer clients can be remote even when their panes lack SSH variables.
-# Send copies through the terminal in Rex and Herdr, including local panes.
+# Send copies through the terminal in Rex, including local panes.
 pi() {
-  if [ "${HERDR_ENV:-}" = 1 ] || [ -n "${REX_BLOCK:-}" ] || [ -n "${REX_SESSION:-}" ]; then
+  if [ -n "${REX_BLOCK:-}" ] || [ -n "${REX_SESSION:-}" ]; then
     PI_CLIPBOARD_OSC52=1 command pi "$@"
   else
     command pi "$@"

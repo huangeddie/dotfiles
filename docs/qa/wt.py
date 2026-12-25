@@ -11,7 +11,7 @@ import tempfile
 
 CLI = Path(__file__).resolve().parents[2] / "dot_local/bin/executable_wt"
 ALIASES = Path(__file__).resolve().parents[2] / "dot_bash_aliases"
-ENV = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "REX_", "HERDR_"))}
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "REX_"))}
 ENV.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
            GIT_TERMINAL_PROMPT="0", GIT_EDITOR=":", GIT_MERGE_AUTOEDIT="no",
            GIT_AUTHOR_DATE="2026-01-01T00:00:00Z", GIT_COMMITTER_DATE="2026-01-01T00:00:00Z",

@@ -44,7 +44,7 @@ builtin() {
 }
 
 reset() {
-  unset REX_SESSION REX_BLOCK HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID
+  unset REX_SESSION REX_BLOCK
   title_calls=0
   title_exit=0
   : > "$complete_log"
@@ -151,13 +151,11 @@ test_help_is_forwarded_without_attempting_cd() {
 
 test_navigation_renames_mux_tabs_only_after_success() {
   for subcommand in new cd; do
-    for multiplexer in rex herdr; do
-      reset
-      if [ "$multiplexer" = rex ]; then REX_SESSION=session; else HERDR_ENV=1; fi
-      expected_arguments="<wt><$subcommand><feature>"
-      wt "$subcommand" feature
-      [ "$title_calls" = 1 ] || fail 'successful navigation did not rename tab'
-    done
+    reset
+    REX_SESSION=session
+    expected_arguments="<wt><$subcommand><feature>"
+    wt "$subcommand" feature
+    [ "$title_calls" = 1 ] || fail 'successful navigation did not rename tab'
   done
 }
 
@@ -175,7 +173,7 @@ test_failed_navigation_does_not_rename_tabs() {
 
 test_title_failure_does_not_fail_successful_navigation() {
   reset
-  HERDR_ENV=1
+  REX_SESSION=session
   title_exit=7
   expected_arguments='<wt><cd><feature>'
   wt cd feature

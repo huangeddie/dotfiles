@@ -4,31 +4,26 @@ Fork the agent in the focused pane into a split pane. Installed by chezmoi as
 `~/.local/bin/agent-fork`. Needs Python 3.11+ (`tomllib`); no third-party
 dependencies.
 
-| Action            | Herdr App          | Rex                                       |
-| ----------------- | ------------------ | ----------------------------------------- |
-| Fork to the right | `ctrl-alt-f`       | `ctrl+alt+f`, `ctrl+space>f`              |
-| Fork below        | `ctrl-alt-shift-f` | `ctrl+alt+shift+f`, `ctrl+space>shift+f`  |
+| Action            | Rex                                      |
+| ----------------- | ---------------------------------------- |
+| Fork to the right | `ctrl+alt+f`, `ctrl+space>f`             |
+| Fork below        | `ctrl+alt+shift+f`, `ctrl+space>shift+f` |
 
 ## How it works
 
 The key splits the focused pane and runs `agent-fork --from <source>` in the new
-pane, where `<source>` is `herdr:<terminal>` or `rex:<block>`:
+pane, where `<source>` is `rex:<block>`. The keys run the `agent_fork_right` and
+`agent_fork_down` actions in `dot_config/rex/init.lua.tmpl`.
 
-- Herdr App: the `agent-fork-right` and `agent-fork-down` mods
-  (`.chezmoitemplates/herdr-app-fork.js.tmpl`).
-- Rex: the `agent_fork_right` and `agent_fork_down` actions in
-  `dot_config/rex/init.lua`.
-
-`agent-fork` asks the multiplexer which program runs in the source pane, finds
+`agent-fork` asks Rex which program runs in the source pane, finds
 the harness with that command in `~/.config/agent-launcher/config.toml`, changes
 to the source program's folder, and replaces itself with the fork. The source
 pane is not touched. When the pane cannot fork, it prints the reason and waits
 for Enter.
 
 The key also asks for a name for the new pane, because an unnamed fork and its
-source look the same in the agent list. Herdr App shows its own rename prompt
-on the new pane (`pane.rename`); Rex asks before it splits and sets the answer
-as the block's label. An empty or cancelled answer leaves the pane unnamed. The
+source look the same in the agent list. Rex asks before it splits and sets the
+answer as the block's label. An empty or cancelled answer leaves the pane unnamed. The
 source pane keeps its name.
 
 ## Harness settings

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Discretionary live Rex QA: temporarily rename this tab and restore its label.
 
-Never run in CI. Herdr remains covered by offline schema checks and unit fakes.
+Never run in CI.
 """
 import json
 import os
@@ -15,8 +15,8 @@ def run(command):
 
 
 def main():
-    if os.environ.get("HERDR_ENV") == "1" or not all(os.environ.get(k) for k in ("REX_SESSION", "REX_BLOCK")):
-        raise SystemExit("Run manually from a Rex pane, outside Herdr.")
+    if not all(os.environ.get(k) for k in ("REX_SESSION", "REX_BLOCK")):
+        raise SystemExit("Run manually from a Rex pane.")
     script = runpy.run_path(str(Path(__file__).resolve().parents[2] / "dot_local/bin/executable_wt"))
     prefix = ["rex", "--autostart=false", "--timeout", "2s"]
     session, block = os.environ["REX_SESSION"], os.environ["REX_BLOCK"]

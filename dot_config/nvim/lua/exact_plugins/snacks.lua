@@ -20,7 +20,7 @@ return {
 			table.insert(envs, { name = "rex", terminal = "rex", supported = true, placeholders = true })
 		end
 
-		-- Workaround for multiplexers (e.g. Herdr) where TIOCGWINSZ reports 0x0 pixel size
+		-- Workaround for multiplexers where TIOCGWINSZ reports 0x0 pixel size
 		local orig_size = terminal.size
 		terminal.size = function()
 			local s = orig_size()

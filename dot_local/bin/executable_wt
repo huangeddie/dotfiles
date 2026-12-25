@@ -484,27 +484,19 @@ def rename_tab(title, environment, run):
     if not title:
         return
     try:
-        if environment.get("HERDR_ENV") == "1":
-            # Herdr can resolve inherited pane IDs after a move; inherited tab IDs go stale.
-            if not environment.get("HERDR_PANE_ID"):
-                return
-            response = json.loads(run(["herdr", "pane", "current", "--current"]))
-            target = response["result"]["pane"]["tab_id"]
-            command = ["herdr", "tab", "rename", "--", target, title]
-        else:
-            session, block = environment.get("REX_SESSION"), environment.get("REX_BLOCK")
-            if not session or not block:
-                return
-            prefix = ["rex", "--autostart=false", "--timeout", "2s"]
-            response = json.loads(run([*prefix, "block", "inspect", "-s", session, block, "--json"]))
-            if response["session_id"] != session or response["block"]["block_id"] != block:
-                raise ValueError("Rex returned a different caller; tab not renamed.")
-            target = response["block"]["window_id"]
-            command = [*prefix, "window", "rename", "-s", session, "--", target, title]
+        session, block = environment.get("REX_SESSION"), environment.get("REX_BLOCK")
+        if not session or not block:
+            return
+        prefix = ["rex", "--autostart=false", "--timeout", "2s"]
+        response = json.loads(run([*prefix, "block", "inspect", "-s", session, block, "--json"]))
+        if response["session_id"] != session or response["block"]["block_id"] != block:
+            raise ValueError("Rex returned a different caller; tab not renamed.")
+        target = response["block"]["window_id"]
+        command = [*prefix, "window", "rename", "-s", session, "--", target, title]
     except (KeyError, TypeError, json.JSONDecodeError) as error:
         raise ValueError("Could not resolve the calling pane's tab.") from error
     if not isinstance(target, str) or not target:
-        raise ValueError("Multiplexer returned no valid tab ID.")
+        raise ValueError("Rex returned no valid tab ID.")
     run(command)
 
 

@@ -3,7 +3,6 @@
 
 A multiplexer key splits the focused pane and runs this in the new one:
 
-    agent-fork --from herdr:<terminal>
     agent-fork --from rex:<block>
 
 It finds the harness in the source pane, then replaces itself with a fork of
@@ -23,7 +22,7 @@ import sys
 import time
 import tomllib
 
-USAGE = "Usage: agent-fork --from (herdr:<terminal> | rex:<block>)"
+USAGE = "Usage: agent-fork --from rex:<block>"
 SETTLED = ("idle", "done")
 
 
@@ -57,7 +56,7 @@ class Plan:
 
 def parse_source(text):
     kind, _, pane = text.partition(":")
-    if kind not in ("herdr", "rex") or not pane:
+    if kind != "rex" or not pane:
         raise ForkError(f"unknown source pane: {text!r}\n{USAGE}")
     return kind, pane
 
@@ -130,37 +129,6 @@ def type_when_idle(status, send, sleep, text, attempts=240, interval=0.25):
 
 def _unique(names):
     return tuple(dict.fromkeys(name for name in names if name))
-
-
-class Herdr:
-    """Herdr App terminals, through herdr-core's `hc`."""
-
-    def __init__(self, run, env):
-        self._run, self._env = run, env
-
-    def _view(self, pane):
-        return json.loads(self._run(["hc", "get", pane]) or "{}")
-
-    def process(self, pane):
-        view = self._view(pane)
-        foreground = view.get("foreground") or {}
-        argv = foreground.get("argv") or view.get("argv") or ()
-        # An agent started through a wrapper script is `bash <script> ...`.
-        names = [os.path.basename(arg) for arg in argv[:2] if not arg.startswith("-")]
-        names.append((view.get("status") or {}).get("app"))
-        return Process(_unique(names), foreground.get("cwd") or view.get("cwd") or "")
-
-    def status(self, pane):
-        return (self._view(pane).get("status") or {}).get("state")
-
-    def send(self, pane, text):
-        # From inside a terminal, hc wraps the text as a message from that
-        # terminal, which a program cannot run as a command. Send as a person.
-        env = {k: v for k, v in self._env.items() if k not in ("HC_TERMINAL_ID", "HC_SCOPE")}
-        self._run(["hc", "send", pane, text], env)
-
-    def own_pane(self):
-        return self._env.get("HC_TERMINAL_ID")
 
 
 class Rex:
@@ -264,7 +232,7 @@ def main(
         print(USAGE, file=sys.stderr)
         return 2
     if muxes is None:
-        muxes = {"herdr": Herdr(run_command, os.environ), "rex": Rex(run_command, os.environ)}
+        muxes = {"rex": Rex(run_command, os.environ)}
     try:
         kind, pane = parse_source(argv[1])
         mux = muxes[kind]

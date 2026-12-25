@@ -26,3 +26,9 @@
 .local/bin/dotoolc
 .local/bin/dotoold
 .local/share/voxtype
+.config/herdr
+.config/herdr-app
+.local/state/herdr
+.local/bin/herdr
+.claude/hooks/herdr-agent-state.sh
+.pi/agent/extensions/herdr-agent-state.ts

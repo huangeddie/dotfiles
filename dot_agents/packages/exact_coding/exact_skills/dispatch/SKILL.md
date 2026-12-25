@@ -11,12 +11,8 @@ is documented in the project's AGENTS.md file, otherwise the user should
 specify.
 
 Terminal multiplexers also vary across workspaces and the term "terminal
-session" also varies, but we primarily use two:
-
-- Rex
-  - "terminal session" => `tab`
-- Herdr
-  - "terminal session" => `space`
+session" also varies, but we primarily use Rex, where "terminal session" means
+`tab`.
 
 **Scope:** This skill reads tasks, creates a workspace per task (when the
 project is version-controlled), opens terminal sessions, and marks successfully

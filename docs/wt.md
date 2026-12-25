@@ -71,11 +71,10 @@ wt merge feature
   path to stdout. Help and non-navigation commands are forwarded unchanged.
   The executable itself cannot change its parent shell's directory.
 - After successful `new` or `cd`, shell integration renames the calling Rex
-  window or Herdr tab to the saved display name, falling back to the checked-out
-  branch for older or unmanaged worktrees. It resolves the live tab from
-  the calling pane, never from UI focus. Inside Herdr nested in Rex, only Herdr
-  is renamed. Missing context/tools and API errors do not fail navigation;
-  multiplexer calls time out after two seconds each. No renaming occurs for
+  window to the saved display name, falling back to the checked-out branch for
+  older or unmanaged worktrees. It resolves the live tab from the calling pane,
+  never from UI focus. Missing context/tools and API errors do not fail
+  navigation; Rex calls time out after two seconds each. No renaming occurs for
   help, listing, failed navigation, or direct `command wt` calls.
 - The current branch is the default base even in another sandbox. Detached HEAD
   requires `--base`. No special treatment of `main` or `master`; no fetch, pull,
@@ -170,8 +169,6 @@ this is filesystem convenience, **not a security sandbox**.
 
 The ordinary QA script strips inherited multiplexer context so it cannot rename
 live tabs. The separate Rex QA explicitly changes and restores this tab's label.
-Herdr behavior is tested against fakes matching its bundled API schema; live
-verification requires running inside Herdr.
 
 ```sh
 bash tests/wt-shell.test.sh      # fake-backed shell navigation tests

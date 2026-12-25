@@ -9,7 +9,7 @@ from pathlib import Path
 script = runpy.run_path(str(Path(__file__).parents[1] / "dot_local/bin/executable_agent-fork"))
 ForkError = script["ForkError"]
 Harness, Process, Plan = script["Harness"], script["Process"], script["Plan"]
-Herdr, Rex = script["Herdr"], script["Rex"]
+Rex = script["Rex"]
 parse_source, parse_harnesses = script["parse_source"], script["parse_harnesses"]
 match_harness, plan_fork = script["match_harness"], script["plan_fork"]
 type_when_idle, main = script["type_when_idle"], script["main"]
@@ -72,9 +72,6 @@ class FakeRunner:
 
 
 class ParseSourceTest(unittest.TestCase):
-    def test_herdr_source_gives_kind_and_terminal(self):
-        self.assertEqual(parse_source("herdr:t3d"), ("herdr", "t3d"))
-
     def test_rex_source_keeps_the_colon_inside_the_block_id(self):
         self.assertEqual(parse_source("rex:block:01a2"), ("rex", "block:01a2"))
 
@@ -84,7 +81,7 @@ class ParseSourceTest(unittest.TestCase):
 
     def test_missing_pane_is_rejected(self):
         with self.assertRaises(ForkError):
-            parse_source("herdr:")
+            parse_source("rex:")
 
 
 class ParseHarnessesTest(unittest.TestCase):
@@ -203,7 +200,7 @@ class TypeWhenIdleTest(unittest.TestCase):
         self.assertEqual(sleeps, [0.5, 0.5])
 
     def test_failed_status_lookup_counts_as_not_ready(self):
-        lookups, sent = [ForkError("hc get failed")], []
+        lookups, sent = [ForkError("rex do failed")], []
 
         def status():
             if lookups:
@@ -223,49 +220,6 @@ class TypeWhenIdleTest(unittest.TestCase):
         self.assertFalse(typed)
         self.assertEqual(sent, [])
         self.assertEqual(len(sleeps), 3)
-
-
-HC_VIEW = json.dumps({
-    "argv": ["/bin/bash"],
-    "cwd": "/home/me",
-    "foreground": {
-        "argv": ["bash", "/home/me/.local/bin/jetski", "--model", "X"],
-        "cwd": "/work/project",
-    },
-    "status": {"app": "jetski", "state": "idle"},
-})
-
-
-class HerdrTest(unittest.TestCase):
-    def test_process_reads_names_and_folder_of_the_foreground_program(self):
-        runner = FakeRunner({("hc", "get"): HC_VIEW})
-
-        process = Herdr(runner, {}).process("t3d")
-
-        self.assertEqual(process, Process(("bash", "jetski"), "/work/project"))
-        self.assertEqual(runner.calls[0][0], ["hc", "get", "t3d"])
-
-    def test_process_of_an_idle_shell_has_only_the_shell_name(self):
-        view = json.dumps({"argv": ["/bin/bash"], "cwd": "/home/me", "foreground": None, "status": None})
-
-        process = Herdr(FakeRunner({("hc", "get"): view}), {}).process("t3d")
-
-        self.assertEqual(process, Process(("bash",), "/home/me"))
-
-    def test_status_is_the_reported_state_or_none(self):
-        self.assertEqual(Herdr(FakeRunner({("hc", "get"): HC_VIEW}), {}).status("t3d"), "idle")
-        self.assertIsNone(Herdr(FakeRunner({("hc", "get"): "{}"}), {}).status("t3d"))
-
-    def test_send_types_as_a_person_not_as_the_sending_terminal(self):
-        runner = FakeRunner({})
-        env = {"HC_TERMINAL_ID": "t9", "HC_SCOPE": "s", "PATH": "/bin"}
-
-        Herdr(runner, env).send("t9", "/fork")
-
-        self.assertEqual(runner.calls, [(["hc", "send", "t9", "/fork"], {"PATH": "/bin"})])
-
-    def test_own_pane_is_the_terminal_this_process_runs_in(self):
-        self.assertEqual(Herdr(FakeRunner({}), {"HC_TERMINAL_ID": "t9"}).own_pane(), "t9")
 
 
 REX_ENV = {"REX_SESSION": "session:1", "REX_BLOCK": "block:9"}
@@ -347,7 +301,7 @@ class MainTest(unittest.TestCase):
         with redirect_stderr(stderr):
             code = main(
                 argv,
-                muxes={"herdr": mux, "rex": mux},
+                muxes={"rex": mux},
                 read_config=lambda: config,
                 read_record=records(files or {}),
                 home=HOME,
@@ -361,7 +315,7 @@ class MainTest(unittest.TestCase):
     def test_flag_harness_is_started_in_the_source_folder_with_nothing_typed(self):
         mux = FakeMux(process=Process(("claude",), "/work/project"))
 
-        code, _, _ = self.run_main(["--from", "herdr:t3d"], mux=mux)
+        code, _, _ = self.run_main(["--from", "rex:t3d"], mux=mux)
 
         self.assertEqual(code, 0)
         self.assertEqual(self.cwd, ["/work/project"])
@@ -371,7 +325,7 @@ class MainTest(unittest.TestCase):
     def test_typed_fork_goes_to_this_pane_not_the_source_pane(self):
         files = {"/home/me/.local/state/agents/t3d.json": json.dumps({"conversation": "c-1"})}
 
-        code, _, mux = self.run_main(["--from", "herdr:t3d"], files=files)
+        code, _, mux = self.run_main(["--from", "rex:t3d"], files=files)
         self.assertEqual(self.executed, [("jetski", ["jetski", "--conversation", "c-1"])])
         self.assertEqual(len(self.spawned), 1)
         self.spawned[0]()  # what the detached typist does
@@ -382,7 +336,7 @@ class MainTest(unittest.TestCase):
     def test_source_that_runs_no_known_harness_explains_and_waits_for_a_key(self):
         mux = FakeMux(process=Process(("bash",), "/x"))
 
-        code, stderr, _ = self.run_main(["--from", "herdr:t3d"], mux=mux)
+        code, stderr, _ = self.run_main(["--from", "rex:t3d"], mux=mux)
 
         self.assertEqual(code, 1)
         self.assertIn("no agent to fork", stderr)
@@ -390,10 +344,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.executed, [])
 
     def test_failed_lookup_explains_and_waits_for_a_key(self):
-        code, stderr, _ = self.run_main(["--from", "herdr:t3d"], mux=FakeMux(process=ForkError("hc get failed")))
+        code, stderr, _ = self.run_main(["--from", "rex:t3d"], mux=FakeMux(process=ForkError("rex do failed")))
 
         self.assertEqual(code, 1)
-        self.assertIn("hc get failed", stderr)
+        self.assertIn("rex do failed", stderr)
         self.assertEqual(self.paused, [True])
 
     def test_missing_from_is_a_usage_error_without_a_pause(self):

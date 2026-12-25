@@ -33,7 +33,7 @@ create_fake_harness pi
 export PATH="$tmp_dir/bin:$PATH"
 export XDG_CONFIG_HOME="$repo_dir/dot_config"
 export AGENT_LAUNCHER_STATE_DIR="$tmp_dir/state"
-unset AGENT_LAUNCHER_CONFIG HERDR_ENV REX_BLOCK REX_SESSION PI_CLIPBOARD_OSC52 FAKE_HARNESS_EXIT FAKE_LOG
+unset AGENT_LAUNCHER_CONFIG REX_BLOCK REX_SESSION PI_CLIPBOARD_OSC52 FAKE_HARNESS_EXIT FAKE_LOG
 
 . "$repo_dir/dot_bash_aliases"
 

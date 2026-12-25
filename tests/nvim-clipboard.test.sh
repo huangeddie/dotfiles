@@ -17,7 +17,7 @@ package.loaded["vim.ui.clipboard.osc52"] = {
   end,
 }
 
-local remote_markers = { "SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION", "TMUX", "HERDR_ENV", "HC_TERMINAL_ID", "REX_BLOCK", "REX_SESSION" }
+local remote_markers = { "SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION", "TMUX", "REX_BLOCK", "REX_SESSION" }
 for _, marker in ipairs(remote_markers) do
   vim.env[marker] = nil
 end

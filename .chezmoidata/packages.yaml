@@ -200,17 +200,6 @@ packages:
               sudo apt-get install -y "$deb"
             )
         order: 130
-  herdr:
-    role: base
-    install:
-      darwin:
-        brew: "herdr"
-      linux:
-        custom:
-          executable: "herdr"
-          install: |-
-            curl -fsSL https://herdr.dev/install.sh | sh
-        order: 30
   hex:
     role: personal
     install:
