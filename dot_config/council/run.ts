@@ -1,10 +1,16 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import {
+  buildArgv,
+  formatModel,
+  parseConfig,
+  resolveConfigPath,
+  shellQuote,
+  type HarnessConfig,
+} from "../agent-launcher/select";
 
 export type PromptDelivery =
   | { kind: "stdin" }
-  | { kind: "arg" }
   | { kind: "flag"; flag: string };
 
 export interface ProviderConfig {
@@ -52,7 +58,7 @@ export interface RunnerDeps {
 const USAGE_TEXT = [
   "Usage: council [options]",
   "",
-  "Run configured read-only review providers in parallel from TOML config.",
+  "Run read-only reviews in parallel on every harness of the agent launcher (`a --list`).",
   "",
   "Options:",
   "  --providers <a,b>      Comma-separated subset of configured provider names",
@@ -64,7 +70,7 @@ const USAGE_TEXT = [
   "  -h, --help             Show this help message",
   "",
   "Environment:",
-  "  COUNCIL_CONFIG         Override config path (default: $XDG_CONFIG_HOME/council/config.toml)",
+  "  AGENT_LAUNCHER_CONFIG  Override config path (default: $XDG_CONFIG_HOME/agent-launcher/config.toml)",
 ].join("\n");
 
 export class UsageError extends Error {
@@ -76,94 +82,24 @@ export class UsageError extends Error {
 
 export const DEFAULT_TIMEOUT_SECONDS = 600;
 
-const ALLOWED_ROOT_KEYS = new Set(["providers"]);
-const ALLOWED_PROVIDER_KEYS = new Set([
-  "label",
-  "command",
-  "args",
-  "prompt_mode",
-  "prompt_flag",
-]);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function requireNonEmptyString(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new Error(`Invalid config: ${label} must be a non-empty string`);
-  }
-  return value.trim();
-}
-
-export function parseConfig(tomlSource: string): ProviderConfig[] {
-  let parsed: unknown;
-  try {
-    parsed = Bun.TOML.parse(tomlSource);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid TOML config: ${detail}`);
-  }
-
-  if (!isPlainObject(parsed)) {
-    throw new Error("Invalid config: missing [providers] table");
-  }
-
-  const unknownRootKeys = Object.keys(parsed).filter(key => !ALLOWED_ROOT_KEYS.has(key));
-  if (unknownRootKeys.length > 0) {
-    throw new Error(`Invalid config: unknown top-level key(s): ${unknownRootKeys.join(", ")}`);
-  }
-
-  if (!isPlainObject(parsed.providers)) {
-    throw new Error("Invalid config: missing [providers] table");
-  }
-
-  const entries = Object.entries(parsed.providers);
-  if (entries.length === 0) {
-    throw new Error("Invalid config: [providers] must define at least one provider");
-  }
-
-  return entries.map(([name, raw]) => {
-    if (!isPlainObject(raw)) {
-      throw new Error(`Invalid config: providers.${name} must be a table`);
+/** Harnesses without a read-only one-shot mode are left out, so no reviewer can edit files. */
+export function toProviders(harnesses: HarnessConfig[]): ProviderConfig[] {
+  return harnesses.flatMap(harness => {
+    const canPrint = harness.printFlag !== undefined || harness.printPromptFlag !== undefined;
+    if (harness.readOnlyArgs === undefined || !canPrint) {
+      return [];
     }
-
-    const unknownKeys = Object.keys(raw).filter(key => !ALLOWED_PROVIDER_KEYS.has(key));
-    if (unknownKeys.length > 0) {
-      throw new Error(`Invalid config: providers.${name} has unknown key(s): ${unknownKeys.join(", ")}`);
-    }
-
-    const label = requireNonEmptyString(raw.label, `providers.${name}.label`);
-    const command = requireNonEmptyString(raw.command, `providers.${name}.command`);
-
-    if (!Array.isArray(raw.args)) {
-      throw new Error(`Invalid config: providers.${name}.args must be an array of strings`);
-    }
-    const args = raw.args.map((item, idx) =>
-      requireNonEmptyString(item, `providers.${name}.args[${idx}]`),
-    );
-
-    if (raw.prompt_flag !== undefined && raw.prompt_mode !== undefined) {
-      throw new Error(`Invalid config: providers.${name} cannot set both prompt_flag and prompt_mode`);
-    }
-
-    let prompt: PromptDelivery;
-    if (raw.prompt_flag !== undefined) {
-      prompt = {
-        kind: "flag",
-        flag: requireNonEmptyString(raw.prompt_flag, `providers.${name}.prompt_flag`),
-      };
-    } else if (raw.prompt_mode === undefined || raw.prompt_mode === "stdin") {
-      prompt = { kind: "stdin" };
-    } else if (raw.prompt_mode === "arg") {
-      prompt = { kind: "arg" };
-    } else {
-      throw new Error(
-        `Invalid config: providers.${name}.prompt_mode must be "stdin" or "arg"`,
-      );
-    }
-
-    return { name, label, command, args, prompt };
+    const model = harness.models[0]!;
+    const [command, ...args] = buildArgv(harness, model, { oneShot: true, readOnly: true }, {});
+    return [{
+      name: harness.name,
+      label: formatModel(model),
+      command: command!,
+      args,
+      prompt: harness.printPromptFlag !== undefined
+        ? { kind: "flag" as const, flag: harness.printPromptFlag }
+        : { kind: "stdin" as const },
+    }];
   });
 }
 
@@ -269,18 +205,6 @@ export function parseCliArgs(args: string[]): ParsedArgs {
   return result;
 }
 
-export function resolveConfigPath(
-  env: Record<string, string | undefined>,
-  homeDir: string,
-): string {
-  const override = env.COUNCIL_CONFIG?.trim();
-  if (override) {
-    return override;
-  }
-  const configHome = env.XDG_CONFIG_HOME?.trim() || join(homeDir, ".config");
-  return join(configHome, "council", "config.toml");
-}
-
 export function resolveProviders(
   configured: ProviderConfig[],
   requested: string[] | undefined,
@@ -321,17 +245,7 @@ export function buildInvocation(
   if (provider.prompt.kind === "stdin") {
     return { provider, argv: baseArgv, stdin: prompt };
   }
-  if (provider.prompt.kind === "arg") {
-    return { provider, argv: [...baseArgv, "--", prompt] };
-  }
   return { provider, argv: [...baseArgv, provider.prompt.flag, prompt] };
-}
-
-function shellQuote(token: string): string {
-  if (/^[a-zA-Z0-9_./:@%+=,-]+$/.test(token)) {
-    return token;
-  }
-  return `'${token.replace(/'/g, "'\\''")}'`;
 }
 
 export function formatList(
@@ -425,7 +339,8 @@ export function formatReport(results: DelegateResult[]): string {
         "",
         result.stdout.trimEnd(),
       ];
-      const stderr = result.stderr.trimEnd();
+      // codex logs its whole transcript to stderr, so only show it for failures.
+      const stderr = hasFailures([result]) ? result.stderr.trimEnd() : "";
       if (stderr.length > 0) {
         lines.push("", "### stderr", "", "```text", stderr, "```");
       }
@@ -648,7 +563,10 @@ if (import.meta.main) {
       throw new Error(`could not read config at ${configPath}: ${detail}`);
     }
 
-    const configured = parseConfig(tomlSource);
+    const configured = toProviders(parseConfig(tomlSource));
+    if (configured.length === 0) {
+      throw new Error(`no harness in ${configPath} has read_only_args`);
+    }
     const which = (command: string) => Bun.which(command);
 
     if (parsed.mode === "list") {

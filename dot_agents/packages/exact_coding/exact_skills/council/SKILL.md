@@ -5,9 +5,9 @@ description: Use when the user says 'council' or 'council N' to get multi-provid
 
 # Council
 
-Run parallel read-only reviews across your configured providers via the
-`council` CLI (`~/.config/council/config.toml`), verify every finding against
-the actual code, and iterate until the review bar is met.
+Run parallel read-only reviews across the harnesses of the `a` launcher
+(`~/.config/agent-launcher/config.toml`) via the `council` CLI, verify every
+finding against the actual code, and iterate until the review bar is met.
 
 ## Pre-audit
 
@@ -20,14 +20,13 @@ Before running a round:
 ## Running a round
 
 1. **Check available providers (when needed):** Run `council --list` to see the
-   providers configured in `~/.config/council/config.toml` and which CLIs are on
-   `PATH`. By default `council` runs every configured provider whose CLI is
-   installed; pass `--providers <a,b>` when the user names specific providers.
+   providers and which CLIs are on `PATH`. They are the `a --list` harnesses that
+   have `read_only_args`. By default `council` runs every configured provider
+   whose CLI is installed; pass `--providers <a,b>` when the user names specific providers.
 2. **Write the review prompt to a temp file** (for example via `mktemp`):
    - State the goal, review scope, and proof/verification already performed.
    - Include the diff or changed-file paths and relevant excerpts directly in
-     the prompt so read-only delegates without shell access (such as `pi`
-     restricted to `read,grep,find,ls`) can inspect everything accurately.
+     the prompt so read-only delegates can inspect everything accurately.
    - For code reviews or `council N`, ask each delegate for a numeric score out
      of 10 (`X/10`).
    - Instruct delegates to flag low-value or redundant tests and **not** deduct
@@ -69,11 +68,11 @@ Rounds: 2
 
 | Delegate | Round 1 | Round 2 |
 | --- | --- | --- |
-| Claude Opus | 7/10 | 9/10 |
-| Gemini | 8/10 | 9/10 |
-| GPT | 7/10 | 10/10 |
+| gemini-4-neon-high | 8/10 | 9/10 |
+| opus high | 7/10 | 9/10 |
+| gpt-6.3-astra high | 7/10 | 10/10 |
 ```
 
-- Use each provider's configured label in the `Delegate` column.
+- Use each provider's label from the report in the `Delegate` column.
 - Write `no score` when a delegate omits a numeric score; never invent or infer
   a score.

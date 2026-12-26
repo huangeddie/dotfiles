@@ -220,6 +220,12 @@ test_dry_run_and_help_write_stdout_without_launching_harness() (
     *) fail "unexpected interactive dry-run output: $dry_interactive_out" ;;
   esac
 
+  list_out=$(a --list)
+  case "$list_out" in
+    *"agy"*"gemini-4-neon-high"*"available"*"missing"*"unused"*"missing"*) ;;
+    *) fail "unexpected list output: $list_out" ;;
+  esac
+
   help_out=$(a --help)
   case "$help_out" in
     *"Usage: a"*"-c, --continue"*"-i, --interactive"*) ;;

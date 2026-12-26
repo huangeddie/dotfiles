@@ -17,14 +17,14 @@ printf '\nstdin:<%s>\n' "$(cat)"
 exit "${FAKE_STDIN_EXIT:-0}"
 SH
 
-cat > "$tmp_dir/bin/fake-arg" <<'SH'
+cat > "$tmp_dir/bin/fake-failing" <<'SH'
 #!/bin/sh
-if [ -n "${FAKE_LOG:-}" ]; then printf 'arg\n' >> "$FAKE_LOG"; fi
+if [ -n "${FAKE_LOG:-}" ]; then printf 'failing\n' >> "$FAKE_LOG"; fi
 printf 'argv:'
 for arg in "$@"; do printf ' <%s>' "$arg"; done
-printf '\n'
-if [ -n "${FAKE_ARG_STDERR:-}" ]; then printf '%s\n' "$FAKE_ARG_STDERR" >&2; fi
-exit "${FAKE_ARG_EXIT:-0}"
+printf '\nstdin:<%s>\n' "$(cat)"
+if [ -n "${FAKE_FAILING_STDERR:-}" ]; then printf '%s\n' "$FAKE_FAILING_STDERR" >&2; fi
+exit "${FAKE_FAILING_EXIT:-0}"
 SH
 
 cat > "$tmp_dir/bin/fake-flag" <<'SH'
@@ -50,48 +50,61 @@ SH
 chmod +x "$tmp_dir/bin/"fake-*
 
 cat > "$tmp_dir/configs/mixed.toml" <<'TOML'
-[providers.claude]
-label = "Claude Opus"
+[harnesses.claude]
 command = "fake-stdin"
-args = ["--print"]
-prompt_mode = "stdin"
+print_flag = "-p"
+read_only_args = ["--plan"]
+models = ["opus"]
 
-[providers.gemini]
-label = "Gemini"
+[harnesses.agy]
 command = "fake-flag"
-args = ["--mode", "plan"]
-prompt_flag = "--print"
+print_prompt_flag = "-p"
+read_only_args = ["--mode", "plan"]
+models = ["gemini"]
 
-[providers.gpt]
-label = "GPT"
-command = "fake-arg"
-args = ["--print"]
-prompt_mode = "arg"
+[harnesses.codex]
+command = "fake-failing"
+print_flag = "exec"
+read_only_args = ["--sandbox", "read-only"]
+models = ["gpt"]
 
-[providers.missing]
-label = "Missing CLI"
+[harnesses.missing]
 command = "not-installed-council-cli"
-args = []
+print_flag = "-p"
+read_only_args = ["--plan"]
+models = ["absent"]
+
+[harnesses.writes]
+command = "fake-stdin"
+print_flag = "-p"
+models = ["unsafe"]
 TOML
 
 cat > "$tmp_dir/configs/timeout.toml" <<'TOML'
-[providers.fast]
-label = "Fast"
-command = "fake-arg"
-args = ["--ok"]
-prompt_mode = "arg"
+[harnesses.fast]
+command = "fake-flag"
+print_prompt_flag = "-p"
+read_only_args = ["--plan"]
+models = ["quick"]
 
-[providers.slow]
-label = "Slow"
+[harnesses.slow]
 command = "fake-slow"
-args = []
-prompt_mode = "stdin"
+print_flag = "-p"
+read_only_args = ["--plan"]
+models = ["sluggish"]
+TOML
+
+cat > "$tmp_dir/configs/none.toml" <<'TOML'
+[harnesses.writes]
+command = "fake-stdin"
+print_flag = "-p"
+models = ["unsafe"]
 TOML
 
 export PATH="$tmp_dir/bin:$PATH"
 export XDG_CONFIG_HOME="$repo_dir/dot_config"
-export COUNCIL_CONFIG="$tmp_dir/configs/mixed.toml"
-unset FAKE_LOG FAKE_STDIN_EXIT FAKE_ARG_EXIT FAKE_ARG_STDERR FAKE_FLAG_EXIT
+export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/mixed.toml"
+unset FAKE_LOG FAKE_STDIN_EXIT FAKE_FAILING_EXIT FAKE_FAILING_STDERR FAKE_FLAG_EXIT
 
 run_council() {
   sh "$repo_dir/dot_local/bin/executable_council" "$@"
@@ -113,8 +126,11 @@ test_help_exits_zero_without_spawning() (
 test_list_reports_available_and_missing_providers() (
   out=$(run_council --list)
   case "$out" in
-    *"claude"*"Claude Opus"*"available"*"missing"*"Missing CLI"*"missing"*) ;;
+    *"claude"*"opus"*"available"*"missing"*"absent"*"missing"*) ;;
     *) fail "unexpected --list output: $out" ;;
+  esac
+  case "$out" in
+    *unsafe*) fail "--list included a harness without read_only_args: $out" ;;
   esac
 )
 
@@ -123,11 +139,11 @@ test_dry_run_skips_missing_and_does_not_spawn() (
   : > "$FAKE_LOG"
   out=$(run_council --dry-run --prompt "-check 'quotes'")
   case "$out" in
-    *"Claude Opus (claude)"*"Gemini (gemini)"*"GPT (gpt)"*) ;;
+    *"opus (claude)"*"gemini (agy)"*"gpt (codex)"*) ;;
     *) fail "missing available providers in --dry-run: $out" ;;
   esac
   case "$out" in
-    *"Missing CLI"*) fail "--dry-run included missing provider: $out" ;;
+    *absent*) fail "--dry-run included missing provider: $out" ;;
   esac
   [ ! -s "$FAKE_LOG" ] || fail "--dry-run spawned providers"
 )
@@ -138,44 +154,44 @@ test_parallel_run_via_stdin_and_prompt_file_delivers_tricky_prompt() (
 
   out_stdin=$(run_council < "$prompt_file")
   case "$out_stdin" in
-    *"## Claude Opus (claude)"*"Status: ok"*"stdin:<-review 'this'"*"line 2>"*) ;;
+    *"## opus (claude)"*"Status: ok"*"stdin:<-review 'this'"*"line 2>"*) ;;
     *) fail "stdin delivery mismatch: $out_stdin" ;;
   esac
   case "$out_stdin" in
-    *"## Gemini (gemini)"*"<--mode> <plan> <--print> <-review 'this'"*"line 2>"*) ;;
+    *"## gemini (agy)"*"<--mode> <plan> <-p> <-review 'this'"*"line 2>"*) ;;
     *) fail "flag delivery mismatch: $out_stdin" ;;
   esac
   case "$out_stdin" in
-    *"## GPT (gpt)"*"<--print> <--> <-review 'this'"*"line 2>"*) ;;
-    *) fail "arg delivery mismatch: $out_stdin" ;;
+    *"## gpt (codex)"*"<exec> <--sandbox> <read-only>"*"stdin:<-review 'this'"*"line 2>"*) ;;
+    *) fail "subcommand delivery mismatch: $out_stdin" ;;
   esac
 
-  out_file=$(run_council --providers claude,gpt --prompt-file "$prompt_file")
+  out_file=$(run_council --providers claude,codex --prompt-file "$prompt_file")
   case "$out_file" in
-    *"## Claude Opus (claude)"*"## GPT (gpt)"*) ;;
+    *"## opus (claude)"*"## gpt (codex)"*) ;;
     *) fail "--providers/--prompt-file output mismatch: $out_file" ;;
   esac
   case "$out_file" in
-    *"## Gemini (gemini)"*) fail "--providers included unselected gemini: $out_file" ;;
+    *"## gemini (agy)"*) fail "--providers included unselected agy: $out_file" ;;
   esac
 )
 
 test_partial_failure_prints_all_sections_and_exits_one() (
-  export FAKE_ARG_EXIT=3
-  export FAKE_ARG_STDERR="gpt failed warning"
+  export FAKE_FAILING_EXIT=3
+  export FAKE_FAILING_STDERR="codex failed warning"
   out_file="$tmp_dir/partial.out"
   rc=0
   run_council --prompt "audit" > "$out_file" || rc=$?
   [ "$rc" = 1 ] || fail "expected exit 1 on partial failure, got $rc"
   out=$(cat "$out_file")
   case "$out" in
-    *"## Claude Opus (claude)"*"Status: ok"*"## GPT (gpt)"*"Status: failed (exit 3)"*"gpt failed warning"*) ;;
+    *"## opus (claude)"*"Status: ok"*"## gpt (codex)"*"Status: failed (exit 3)"*"codex failed warning"*) ;;
     *) fail "partial failure report missing expected sections: $out" ;;
   esac
 )
 
 test_timeout_kills_slow_provider_preserves_sibling_and_exits_one() (
-  export COUNCIL_CONFIG="$tmp_dir/configs/timeout.toml"
+  export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/timeout.toml"
   export SLOW_CHILD_PID_FILE="$tmp_dir/slow-child.pid"
   out_file="$tmp_dir/timeout.out"
   start_s=$(date +%s)
@@ -192,9 +208,23 @@ test_timeout_kills_slow_provider_preserves_sibling_and_exits_one() (
   fi
   out=$(cat "$out_file")
   case "$out" in
-    *"## Fast (fast)"*"Status: ok"*"## Slow (slow)"*"Status: timed out"*) ;;
+    *"## quick (fast)"*"Status: ok"*"## sluggish (slow)"*"Status: timed out"*) ;;
     *) fail "timeout report mismatch: $out" ;;
   esac
+)
+
+test_refuses_to_run_without_a_read_only_harness() (
+  export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/none.toml"
+  export FAKE_LOG="$tmp_dir/none.log"
+  : > "$FAKE_LOG"
+  rc=0
+  err=$(run_council --prompt "audit" 2>&1) || rc=$?
+  [ "$rc" = 1 ] || fail "expected exit 1 without read-only harnesses, got $rc"
+  case "$err" in
+    *"has read_only_args"*) ;;
+    *) fail "unexpected error without read-only harnesses: $err" ;;
+  esac
+  [ ! -s "$FAKE_LOG" ] || fail "spawned a harness without read_only_args"
 )
 
 test_empty_stdin_exits_two_without_spawning() (
@@ -212,6 +242,7 @@ test_dry_run_skips_missing_and_does_not_spawn
 test_parallel_run_via_stdin_and_prompt_file_delivers_tricky_prompt
 test_partial_failure_prints_all_sections_and_exits_one
 test_timeout_kills_slow_provider_preserves_sibling_and_exits_one
+test_refuses_to_run_without_a_read_only_harness
 test_empty_stdin_exits_two_without_spawning
 
 printf 'PASS: council-cli.test.sh\n'

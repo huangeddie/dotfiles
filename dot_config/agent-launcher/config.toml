@@ -1,3 +1,6 @@
+# Shared by `a`, agent-fork and council. Council reviews with every harness that
+# has read_only_args, using its first model.
+
 [harnesses.agy]
 command = "agy"
 model_flag = "--model"
@@ -10,6 +13,11 @@ trusted_roots = [
   "~/GitHub",
   "~/.cache/wt",
 ]
+# --mode plan and --sandbox still let agy write files, so deny the tools instead.
+read_only_args = [
+  "--settings",
+  '{"permissions":{"deny":["write_file(*)","command(*)"]}}',
+]
 models = [
   "gemini-4-neon-high",
 ]
@@ -20,6 +28,7 @@ model_flag = "--model"
 effort_flag = "--effort"
 print_flag = "-p"
 continue_flag = "-c"
+read_only_args = ["--permission-mode", "plan", "--no-session-persistence"]
 # agent-fork: fork the latest session of the folder into a new session.
 fork_args = ["--continue", "--fork-session"]
 models = [
@@ -33,6 +42,7 @@ model_flag = "--model"
 effort_flag = "--profile"
 print_flag = ["exec", "--skip-git-repo-check"]
 continue_flag = ["resume", "--last"]
+read_only_args = ["--sandbox", "read-only", "--ephemeral"]
 models = [
   { name = "gpt-6.3-astra", effort = "high" },
 ]

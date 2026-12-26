@@ -22,6 +22,7 @@ export interface HarnessConfig {
   effortFlag?: string;
   trustSettingsFlag?: string;
   trustedRoots?: string[];
+  readOnlyArgs?: string[];
   models: ModelConfig[];
 }
 
@@ -33,7 +34,7 @@ export interface Selection {
 }
 
 export interface ParsedArgs {
-  mode: "launch" | "dry-run" | "help";
+  mode: "launch" | "dry-run" | "list" | "help";
   interactive?: boolean;
   continueSession?: boolean;
   prompt?: string;
@@ -66,6 +67,14 @@ export interface SelectorDeps {
   sessionStore?: SessionStore;
 }
 
+export interface ArgvOptions {
+  /** A one-shot call without a prompt leaves its delivery (stdin or flag) to the caller. */
+  prompt?: string;
+  oneShot?: boolean;
+  continueSession?: boolean;
+  readOnly?: boolean;
+}
+
 export class UsageError extends Error {
   constructor(message: string) {
     super(message);
@@ -74,7 +83,7 @@ export class UsageError extends Error {
 }
 
 const USAGE_TEXT = [
-  "Usage: a [--dry-run] [-c|--continue] [-i|--interactive] [--] [prompt]",
+  "Usage: a [--list] [--dry-run] [-c|--continue] [-i|--interactive] [--] [prompt]",
   "",
   "Launch a random installed AI coding harness and model from TOML config.",
   "With no prompt, starts an interactive session.",
@@ -83,6 +92,7 @@ const USAGE_TEXT = [
   "Options:",
   "  -c, --continue     Continue the last interactive session recorded for this directory",
   "  -i, --interactive  Start an interactive session with the given initial prompt",
+  "  --list             List the configured harnesses, their models, and PATH availability",
   "  --dry-run          Print the selected harness, model, and command without launching",
   "  -h, --help         Show this help message",
   "",
@@ -123,6 +133,7 @@ const ALLOWED_HARNESS_KEYS = new Set([
   "effort_flag",
   "trust_settings_flag",
   "trusted_roots",
+  "read_only_args",
   "models",
   // Read by agent-fork, not by the launcher.
   "fork_args",
@@ -257,6 +268,16 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
       );
     }
 
+    let readOnlyArgs: string[] | undefined;
+    if (raw.read_only_args !== undefined) {
+      if (!Array.isArray(raw.read_only_args) || raw.read_only_args.length === 0) {
+        throw new Error(`Invalid config: harnesses.${name}.read_only_args must be a non-empty array`);
+      }
+      readOnlyArgs = raw.read_only_args.map((item, idx) =>
+        requireNonEmptyString(item, `harnesses.${name}.read_only_args[${idx}]`),
+      );
+    }
+
     if (!Array.isArray(raw.models) || raw.models.length === 0) {
       throw new Error(`Invalid config: harnesses.${name}.models must be a non-empty array`);
     }
@@ -280,12 +301,16 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
       harness.trustSettingsFlag = trustSettingsFlag;
       harness.trustedRoots = trustedRoots;
     }
+    if (readOnlyArgs !== undefined) {
+      harness.readOnlyArgs = readOnlyArgs;
+    }
     return harness;
   });
 }
 
 export function parseCliArgs(args: string[]): ParsedArgs {
   let dryRun = false;
+  let list = false;
   let interactiveFlag = false;
   let continueSession = false;
   let endOfOptions = false;
@@ -299,6 +324,10 @@ export function parseCliArgs(args: string[]): ParsedArgs {
       }
       if (arg === "-h" || arg === "--help") {
         return { mode: "help" };
+      }
+      if (arg === "--list") {
+        list = true;
+        continue;
       }
       if (arg === "--dry-run") {
         dryRun = true;
@@ -324,6 +353,13 @@ export function parseCliArgs(args: string[]): ParsedArgs {
       throw new UsageError("prompt must not be empty");
     }
     prompt = arg;
+  }
+
+  if (list) {
+    if (dryRun || interactiveFlag || continueSession || prompt !== undefined) {
+      throw new UsageError("--list takes no other options or prompt");
+    }
+    return { mode: "list" };
   }
 
   if (interactiveFlag && prompt === undefined) {
@@ -370,7 +406,7 @@ function canonicalizePath(path: string, realpathFn: (p: string) => string): stri
 
 function resolveTrustedCwd(
   harness: HarnessConfig,
-  deps: SelectorDeps,
+  deps: Pick<SelectorDeps, "cwd" | "homeDir" | "realpath">,
 ): string | undefined {
   if (!harness.trustSettingsFlag || !harness.trustedRoots || !deps.cwd) {
     return undefined;
@@ -387,6 +423,59 @@ function resolveTrustedCwd(
     }
   }
   return undefined;
+}
+
+export function buildArgv(
+  harness: HarnessConfig,
+  model: ModelConfig,
+  options: ArgvOptions,
+  deps: Pick<SelectorDeps, "cwd" | "homeDir" | "realpath">,
+): string[] {
+  const { prompt, oneShot = false, continueSession = false, readOnly = false } = options;
+  if (readOnly && harness.readOnlyArgs === undefined) {
+    throw new Error(`harness "${harness.name}" does not configure read_only_args`);
+  }
+
+  const argv = [harness.command, harness.modelFlag, model.name];
+  if (harness.effortFlag !== undefined && model.effort !== undefined) {
+    argv.push(harness.effortFlag, model.effort);
+  }
+
+  // read_only_args may set the same settings flag, and only one value can win.
+  const trustedCwd = readOnly ? undefined : resolveTrustedCwd(harness, deps);
+  if (trustedCwd !== undefined && harness.trustSettingsFlag !== undefined) {
+    argv.push(
+      harness.trustSettingsFlag,
+      JSON.stringify({ trustedWorkspaces: [trustedCwd] }),
+    );
+  }
+
+  // Print comes before continue so subcommands nest: `codex exec resume --last`.
+  if (oneShot && harness.printFlag !== undefined) {
+    argv.push(...[harness.printFlag].flat());
+  }
+  // After print, because options like codex's --ephemeral belong to `exec`.
+  if (readOnly && harness.readOnlyArgs !== undefined) {
+    argv.push(...harness.readOnlyArgs);
+  }
+  if (continueSession && harness.continueFlag !== undefined) {
+    argv.push(...[harness.continueFlag].flat());
+  }
+
+  if (prompt !== undefined) {
+    if (oneShot) {
+      if (harness.printPromptFlag !== undefined) {
+        argv.push(harness.printPromptFlag, prompt);
+      } else if (harness.printFlag !== undefined) {
+        argv.push("--", prompt);
+      }
+    } else if (harness.promptFlag !== undefined) {
+      argv.push(harness.promptFlag, prompt);
+    } else {
+      argv.push("--", prompt);
+    }
+  }
+  return argv;
 }
 
 export function selectAgent(
@@ -467,50 +556,33 @@ export function selectAgent(
     model = pickUniform(harness.models, deps.rng);
   }
 
-  const argv = [harness.command, harness.modelFlag, model.name];
-  if (harness.effortFlag !== undefined && model.effort !== undefined) {
-    argv.push(harness.effortFlag, model.effort);
-  }
-
-  const trustedCwd = resolveTrustedCwd(harness, deps);
-  if (trustedCwd !== undefined && harness.trustSettingsFlag !== undefined) {
-    argv.push(
-      harness.trustSettingsFlag,
-      JSON.stringify({ trustedWorkspaces: [trustedCwd] }),
-    );
-  }
-
-  // Print comes before continue so subcommands nest: `codex exec resume --last`.
-  if (isOneShot && harness.printFlag !== undefined) {
-    argv.push(...[harness.printFlag].flat());
-  }
-  if (continueSession && harness.continueFlag !== undefined) {
-    argv.push(...[harness.continueFlag].flat());
-  }
-
-  if (prompt !== undefined) {
-    if (isOneShot) {
-      if (harness.printPromptFlag !== undefined) {
-        argv.push(harness.printPromptFlag, prompt);
-      } else if (harness.printFlag !== undefined) {
-        argv.push("--", prompt);
-      }
-    } else if (harness.promptFlag !== undefined) {
-      argv.push(harness.promptFlag, prompt);
-    } else {
-      argv.push("--", prompt);
-    }
-  }
-
+  const argv = buildArgv(harness, model, { prompt, oneShot: isOneShot, continueSession }, deps);
   return { harness, model: model.name, effort: model.effort, argv };
 }
 
+export function formatModel(model: ModelConfig): string {
+  return [model.name, model.effort].filter(Boolean).join(" ");
+}
+
 export function formatLaunchNotice(selection: Selection): string {
-  const label = [selection.model, selection.effort].filter(Boolean).join(" ");
+  const label = formatModel({ name: selection.model, effort: selection.effort });
   return `a: ${selection.harness.name} (${label})`;
 }
 
-function shellQuote(token: string): string {
+export function formatList(
+  harnesses: HarnessConfig[],
+  which: (command: string) => string | null,
+): string {
+  return harnesses
+    .map(harness => {
+      const models = harness.models.map(formatModel).join(", ");
+      const status = which(harness.command) !== null ? "available" : "missing";
+      return `${harness.name}\t${models}\t${harness.command}\t${status}`;
+    })
+    .join("\n");
+}
+
+export function shellQuote(token: string): string {
   if (/^[a-zA-Z0-9_./:@%+=,-]+$/.test(token)) {
     return token;
   }
@@ -651,6 +723,11 @@ if (import.meta.main) {
     }
 
     const harnesses = parseConfig(tomlSource);
+    if (parsed.mode === "list") {
+      process.stdout.write(`${formatList(harnesses, command => Bun.which(command))}\n`);
+      process.exit(0);
+    }
+
     const cwd = process.cwd();
     const stateDir = resolveStateDir(process.env, homedir());
     const sessionStore = createFileSessionStore(stateDir);

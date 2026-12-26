@@ -3,10 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  buildArgv,
   createFileSessionStore,
   encodeArgv,
   formatDryRun,
   formatLaunchNotice,
+  formatList,
   parseCliArgs,
   parseConfig,
   recordSession,
@@ -286,6 +288,19 @@ models = ["m"]
     ).toThrow(/agy.*unknown.*promptFlag/i);
   });
 
+  test("rejects read_only_args that are not a non-empty array of strings", () => {
+    for (const bad of ['"--plan"', "[]", '["--plan", ""]']) {
+      expect(() =>
+        parseConfig(`
+          [harnesses.x]
+          command = "x"
+          read_only_args = ${bad}
+          models = ["m"]
+        `),
+      ).toThrow(/read_only_args/);
+    }
+  });
+
   test("parses and validates trust_settings_flag and trusted_roots", () => {
     const [harness] = parseConfig(`
       [harnesses.agy]
@@ -449,6 +464,13 @@ describe("parseCliArgs", () => {
       continueSession: false,
       prompt: "--not-a-flag",
     });
+  });
+
+  test("parses --list alone and rejects it with a prompt or other options", () => {
+    expect(parseCliArgs(["--list"])).toEqual({ mode: "list" });
+    for (const extra of ["-c", "--dry-run", "fix it"]) {
+      expect(() => parseCliArgs(["--list", extra])).toThrow(/--list takes no other/);
+    }
   });
 
   test("rejects unknown flags, -i without prompt, empty prompts, and extra positional arguments", () => {
@@ -968,6 +990,32 @@ describe("selectAgent", () => {
   });
 });
 
+describe("buildArgv", () => {
+  test("read-only calls drop trust settings and refuse harnesses without read_only_args", () => {
+    const [guarded, open] = parseConfig(`
+      [harnesses.guarded]
+      command = "guarded"
+      print_prompt_flag = "-p"
+      trust_settings_flag = "--settings"
+      trusted_roots = ["/repo"]
+      read_only_args = ["--settings", "deny-writes"]
+      models = ["m"]
+
+      [harnesses.open]
+      command = "open"
+      print_flag = "-p"
+      models = ["m"]
+    `);
+    const deps = { cwd: "/repo", homeDir: "/home/user", realpath: (path: string) => path };
+    const options = { prompt: "review", oneShot: true, readOnly: true };
+
+    expect(buildArgv(guarded!, guarded!.models[0]!, options, deps)).toEqual([
+      "guarded", "--model", "m", "--settings", "deny-writes", "-p", "review",
+    ]);
+    expect(() => buildArgv(open!, open!.models[0]!, options, deps)).toThrow(/read_only_args/);
+  });
+});
+
 describe("formatting, config path resolution, session store, and argv encoding", () => {
   test("adds the effort flag before the prompt and reports effort in notice and dry-run", () => {
     const selection = selectAgent(
@@ -997,6 +1045,23 @@ describe("formatting, config path resolution, session store, and argv encoding",
     ]);
     expect(formatLaunchNotice(selection)).toBe("a: claude (fable medium)");
     expect(formatDryRun(selection)).toContain("effort: medium");
+  });
+
+  test("formatList shows every harness with its models and whether its CLI is installed", () => {
+    const harnesses = parseConfig(`
+      [harnesses.one]
+      command = "one-cli"
+      effort_flag = "--effort"
+      models = [{ name = "a", effort = "high" }, "b"]
+
+      [harnesses.two]
+      command = "two-cli"
+      models = ["c"]
+    `);
+
+    expect(formatList(harnesses, fakeWhich(["one-cli"]))).toBe(
+      "one\ta high, b\tone-cli\tavailable\ntwo\tc\ttwo-cli\tmissing",
+    );
   });
 
   test("formats launch notice and dry-run output with shell quoting", () => {

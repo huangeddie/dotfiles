@@ -32,3 +32,4 @@
 .local/bin/herdr
 .claude/hooks/herdr-agent-state.sh
 .pi/agent/extensions/herdr-agent-state.ts
+.config/council/config.toml

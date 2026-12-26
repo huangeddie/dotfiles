@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseConfig } from "../dot_config/agent-launcher/select";
 import {
   DEFAULT_TIMEOUT_SECONDS,
   UsageError,
@@ -10,11 +11,10 @@ import {
   formatReport,
   hasFailures,
   parseCliArgs,
-  parseConfig,
   readPromptInput,
-  resolveConfigPath,
   resolveProviders,
   runCouncil,
+  toProviders,
   type DelegateResult,
   type ProcessOutput,
   type ProviderConfig,
@@ -27,174 +27,67 @@ function fakeWhich(available: string[]): (command: string) => string | null {
   return command => (installed.has(command) ? `/usr/bin/${command}` : null);
 }
 
-describe("parseConfig", () => {
-  test("parses multi-provider TOML across stdin, arg, flag, default delivery, and empty args", () => {
-    const providers = parseConfig(`
-      [providers.claude]
-      label = "Claude Opus"
-      command = "claude"
-      args = ["--print"]
-      prompt_mode = "stdin"
+describe("toProviders", () => {
+  test("every harness in the checked-in launcher config joins the council in read-only mode", () => {
+    const configPath = join(import.meta.dir, "..", "dot_config", "agent-launcher", "config.toml");
+    const harnesses = parseConfig(readFileSync(configPath, "utf8"));
+    const providers = toProviders(harnesses);
 
-      [providers.gemini]
-      label = "Gemini"
-      command = "agy"
-      args = ["--mode", "plan"]
-      prompt_flag = "--print"
+    expect(providers.map(provider => provider.name)).toEqual(harnesses.map(h => h.name));
+    const argsByName = new Map(providers.map(provider => [provider.name, provider.args.join(" ")]));
+    expect(argsByName.get("agy")).toMatch(/"deny":.*write_file\(\*\).*command\(\*\)/);
+    expect(argsByName.get("claude")).toContain("--permission-mode plan");
+    expect(argsByName.get("codex")).toMatch(/exec .*--sandbox read-only/);
+  });
 
-      [providers.gpt]
-      label = "GPT"
-      command = "pi"
-      args = ["--print"]
-      prompt_mode = "arg"
+  test("uses each harness's first model and delivers the prompt by stdin or print_prompt_flag", () => {
+    const harnesses = parseConfig(`
+      [harnesses.piped]
+      command = "piped"
+      effort_flag = "--effort"
+      print_flag = ["exec", "--quiet"]
+      read_only_args = ["--sandbox", "read-only"]
+      models = [{ name = "first", effort = "high" }, "second"]
 
-      [providers.minimal]
-      label = "Minimal"
-      command = "custom-cli"
-      args = []
+      [harnesses.flagged]
+      command = "flagged"
+      print_prompt_flag = "-p"
+      read_only_args = ["--plan"]
+      models = ["solo"]
     `);
 
-    expect(providers).toEqual([
+    expect(toProviders(harnesses)).toEqual([
       {
-        name: "claude",
-        label: "Claude Opus",
-        command: "claude",
-        args: ["--print"],
+        name: "piped",
+        label: "first high",
+        command: "piped",
+        args: ["--model", "first", "--effort", "high", "exec", "--quiet", "--sandbox", "read-only"],
         prompt: { kind: "stdin" },
       },
       {
-        name: "gemini",
-        label: "Gemini",
-        command: "agy",
-        args: ["--mode", "plan"],
-        prompt: { kind: "flag", flag: "--print" },
-      },
-      {
-        name: "gpt",
-        label: "GPT",
-        command: "pi",
-        args: ["--print"],
-        prompt: { kind: "arg" },
-      },
-      {
-        name: "minimal",
-        label: "Minimal",
-        command: "custom-cli",
-        args: [],
-        prompt: { kind: "stdin" },
+        name: "flagged",
+        label: "solo",
+        command: "flagged",
+        args: ["--model", "solo", "--plan"],
+        prompt: { kind: "flag", flag: "-p" },
       },
     ]);
   });
 
-  test("parses the checked-in starter config with claude, gemini, and gpt", () => {
-    const configPath = join(import.meta.dir, "..", "dot_config", "council", "config.toml");
-    const providers = parseConfig(readFileSync(configPath, "utf8"));
-    const byName = new Map(providers.map(provider => [provider.name, provider]));
+  test("leaves out harnesses that have no read-only or one-shot mode", () => {
+    const harnesses = parseConfig(`
+      [harnesses.writes]
+      command = "writes"
+      print_flag = "-p"
+      models = ["m"]
 
-    expect([...byName.keys()]).toEqual(["claude", "gemini", "gpt"]);
-    expect(byName.get("claude")).toMatchObject({
-      label: "Claude Opus",
-      command: "claude",
-      prompt: { kind: "stdin" },
-    });
-    expect(byName.get("gemini")).toMatchObject({
-      label: "Gemini",
-      command: "agy",
-      prompt: { kind: "flag", flag: "--print" },
-    });
-    expect(byName.get("gpt")).toMatchObject({
-      label: "GPT",
-      command: "pi",
-      prompt: { kind: "arg" },
-    });
-    expect(byName.get("gpt")?.args).toContain("--no-mcp");
-  });
+      [harnesses.interactive_only]
+      command = "interactive"
+      read_only_args = ["--plan"]
+      models = ["m"]
+    `);
 
-  test("rejects malformed TOML and missing or empty providers table", () => {
-    expect(() => parseConfig("[providers.broken")).toThrow(/Invalid TOML/i);
-    expect(() => parseConfig("")).toThrow(/providers/i);
-    expect(() => parseConfig("[providers]\n")).toThrow(/at least one provider/i);
-  });
-
-  test("rejects unknown top-level and provider keys", () => {
-    expect(() =>
-      parseConfig(`
-        extra = true
-        [providers.claude]
-        label = "Claude"
-        command = "claude"
-        args = []
-      `),
-    ).toThrow(/unknown top-level/i);
-
-    expect(() =>
-      parseConfig(`
-        [providers.claude]
-        label = "Claude"
-        command = "claude"
-        args = []
-        unknown_key = "nope"
-      `),
-    ).toThrow(/unknown key/i);
-  });
-
-  test("rejects empty or non-string label, command, args entries, and invalid prompt settings", () => {
-    expect(() =>
-      parseConfig(`
-        [providers.claude]
-        label = "   "
-        command = "claude"
-        args = []
-      `),
-    ).toThrow(/label/i);
-
-    expect(() =>
-      parseConfig(`
-        [providers.claude]
-        label = "Claude"
-        command = ""
-        args = []
-      `),
-    ).toThrow(/command/i);
-
-    expect(() =>
-      parseConfig(`
-        [providers.claude]
-        label = "Claude"
-        command = "claude"
-        args = ["--print", ""]
-      `),
-    ).toThrow(/args\[1\]/i);
-
-    expect(() =>
-      parseConfig(`
-        [providers.claude]
-        label = "Claude"
-        command = "claude"
-        args = "not-an-array"
-      `),
-    ).toThrow(/args/i);
-
-    expect(() =>
-      parseConfig(`
-        [providers.claude]
-        label = "Claude"
-        command = "claude"
-        args = []
-        prompt_mode = "file"
-      `),
-    ).toThrow(/prompt_mode/i);
-
-    expect(() =>
-      parseConfig(`
-        [providers.claude]
-        label = "Claude"
-        command = "claude"
-        args = []
-        prompt_mode = "stdin"
-        prompt_flag = "--print"
-      `),
-    ).toThrow(/both prompt_flag and prompt_mode/i);
+    expect(toProviders(harnesses)).toEqual([]);
   });
 });
 
@@ -248,34 +141,15 @@ describe("parseCliArgs", () => {
   });
 });
 
-describe("resolveConfigPath", () => {
-  test("prefers COUNCIL_CONFIG, then XDG_CONFIG_HOME, then ~/.config/council/config.toml", () => {
-    expect(
-      resolveConfigPath(
-        { COUNCIL_CONFIG: "/custom/council.toml", XDG_CONFIG_HOME: "/xdg" },
-        "/home/user",
-      ),
-    ).toBe("/custom/council.toml");
-
-    expect(
-      resolveConfigPath({ XDG_CONFIG_HOME: "/xdg" }, "/home/user"),
-    ).toBe("/xdg/council/config.toml");
-
-    expect(resolveConfigPath({}, "/home/user")).toBe(
-      "/home/user/.config/council/config.toml",
-    );
-  });
-});
-
 describe("resolveProviders", () => {
   const configured: ProviderConfig[] = [
     { name: "claude", label: "Claude Opus", command: "claude", args: ["--print"], prompt: { kind: "stdin" } },
     { name: "gemini", label: "Gemini", command: "agy", args: ["--mode", "plan"], prompt: { kind: "flag", flag: "--print" } },
-    { name: "gpt", label: "GPT", command: "pi", args: ["--print"], prompt: { kind: "arg" } },
+    { name: "gpt", label: "GPT", command: "codex", args: ["exec"], prompt: { kind: "stdin" } },
   ];
 
   test("skips unavailable providers by default while preserving config order", () => {
-    const resolved = resolveProviders(configured, undefined, fakeWhich(["pi", "claude"]));
+    const resolved = resolveProviders(configured, undefined, fakeWhich(["codex", "claude"]));
     expect(resolved.map(provider => provider.name)).toEqual(["claude", "gpt"]);
   });
 
@@ -286,15 +160,15 @@ describe("resolveProviders", () => {
   });
 
   test("returns requested subset in config order and rejects unknown or unavailable requested providers", () => {
-    const resolved = resolveProviders(configured, ["gpt", "claude"], fakeWhich(["claude", "agy", "pi"]));
+    const resolved = resolveProviders(configured, ["gpt", "claude"], fakeWhich(["claude", "agy", "codex"]));
     expect(resolved.map(provider => provider.name)).toEqual(["claude", "gpt"]);
 
     expect(() =>
-      resolveProviders(configured, ["claude", "nonexistent"], fakeWhich(["claude", "agy", "pi"])),
+      resolveProviders(configured, ["claude", "nonexistent"], fakeWhich(["claude", "agy", "codex"])),
     ).toThrow(/unknown provider.*nonexistent/i);
 
     expect(() =>
-      resolveProviders(configured, ["gemini"], fakeWhich(["claude", "pi"])),
+      resolveProviders(configured, ["gemini"], fakeWhich(["claude", "codex"])),
     ).toThrow(/gemini.*agy.*not found on PATH/i);
   });
 });
@@ -302,7 +176,7 @@ describe("resolveProviders", () => {
 describe("buildInvocation", () => {
   const trickyPrompt = "-review 'this'\nline 2";
 
-  test("builds stdin, arg, and flag invocations safely for prompts with leading dashes, quotes, and newlines", () => {
+  test("builds stdin and flag invocations safely for prompts with leading dashes, quotes, and newlines", () => {
     expect(
       buildInvocation(
         { name: "claude", label: "Claude", command: "claude", args: ["--print"], prompt: { kind: "stdin" } },
@@ -312,16 +186,6 @@ describe("buildInvocation", () => {
       provider: { name: "claude", label: "Claude", command: "claude", args: ["--print"], prompt: { kind: "stdin" } },
       argv: ["claude", "--print"],
       stdin: trickyPrompt,
-    });
-
-    expect(
-      buildInvocation(
-        { name: "gpt", label: "GPT", command: "pi", args: ["--print"], prompt: { kind: "arg" } },
-        trickyPrompt,
-      ),
-    ).toEqual({
-      provider: { name: "gpt", label: "GPT", command: "pi", args: ["--print"], prompt: { kind: "arg" } },
-      argv: ["pi", "--print", "--", trickyPrompt],
     });
 
     expect(
@@ -470,13 +334,13 @@ describe("hasFailures and formatReport", () => {
     expect(hasFailures([ok, { ...ok, exitCode: null, spawnError: "boom" }])).toBe(true);
   });
 
-  test("formatReport emits Markdown sections with status, stdout, and stderr only when non-empty", () => {
+  test("formatReport emits Markdown sections with status, stdout, and stderr only for failures", () => {
     const report = formatReport([
       {
         provider: baseProvider,
         exitCode: 0,
         stdout: "Score: 9/10\nLooks clean.",
-        stderr: "",
+        stderr: "progress log",
         timedOut: false,
         durationMs: 1200,
       },
@@ -510,7 +374,7 @@ describe("hasFailures and formatReport", () => {
     expect(report).toContain("## Claude Opus (claude)");
     expect(report).toContain("Status: ok");
     expect(report).toContain("Score: 9/10\nLooks clean.");
-    expect(report).not.toMatch(/## Claude Opus \(claude\)[\s\S]*?### stderr[\s\S]*?## Gemini/);
+    expect(report).not.toContain("progress log");
 
     expect(report).toContain("## Gemini (gemini)");
     expect(report).toContain("Status: failed (exit 2)");
