@@ -3,4 +3,6 @@
 {{- $config := fromToml (default "" .chezmoi.stdin) -}}
 {{- $features := default (dict) (get $config "features") -}}
 {{- $features = set $features "daemon_auto_start" false -}}
-{{- $config | setValueAtPath "approval_policy" "never" | setValueAtPath "sandbox_mode" "danger-full-access" | setValueAtPath "features" $features | toToml -}}
+{{- $tui := default (dict) (get $config "tui") -}}
+{{- $tui = set $tui "vim_mode_default" false -}}
+{{- $config | setValueAtPath "approval_policy" "never" | setValueAtPath "sandbox_mode" "danger-full-access" | setValueAtPath "features" $features | setValueAtPath "tui" $tui | toToml -}}
