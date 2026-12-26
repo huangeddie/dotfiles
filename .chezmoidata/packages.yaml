@@ -124,6 +124,11 @@ packages:
     install:
       darwin:
         brew: "docker-credential-helper"
+  earlyoom:
+    role: personal
+    install:
+      linux:
+        apt: ["earlyoom"]
   fd:
     role: base
     install:
@@ -281,6 +286,11 @@ packages:
     install:
       darwin:
         brew: "mise"
+  mold:
+    role: personal
+    install:
+      linux:
+        apt: ["mold"]
   mosh:
     role: base
     install:
@@ -436,6 +446,8 @@ packages:
     install:
       darwin:
         brew: "sccache"
+      linux:
+        apt: ["sccache"]
   steam:
     role: gaming
     install:

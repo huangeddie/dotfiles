@@ -1,4 +1,18 @@
-{{- if lookPath "sccache" }}
+{{- if has "personal" (get . "machineRoles" | default list) -}}
 [build]
+jobs = 4
+{{- if lookPath "sccache" }}
 rustc-wrapper = "sccache"
+{{- end }}
+{{- if and (eq .chezmoi.os "linux") (lookPath "mold") }}
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+{{- end }}
+{{- if and (stat "/usr/lib/sccache/cc") (stat "/usr/lib/sccache/c++") }}
+
+[env]
+CC = "/usr/lib/sccache/cc"
+CXX = "/usr/lib/sccache/c++"
+{{- end }}
 {{- end }}
