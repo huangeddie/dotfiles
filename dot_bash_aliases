@@ -97,7 +97,6 @@ alias hs='hunk show'
 alias hd='hunk diff'
 
 # Agent harnesses
-alias cl='claude'
 
 a() {
   local selector="${XDG_CONFIG_HOME:-$HOME/.config}/agent-launcher/select.ts"
@@ -128,6 +127,8 @@ a() {
   fi
   "${cmd[@]}"
 }
+
+alias ad='a "dispatch open"'
 
 # Multiplexer clients can be remote even when their panes lack SSH variables.
 # Send copies through the terminal in Rex, including local panes.
