@@ -16,10 +16,12 @@ solution, explain how it would impact the metrics if applicable.
 - File size
 - Cyclomatic complexity
 
+> File structure is more of a subjective characteristic, which we defer to your
+> discretion to identify issues and propose solutions.
+
 ## What a finding is
 
-A maintenance problem that can be shown in the code, not a preference. For
-example: poor file structure, the same logic in two places, code that can no
+For example: poor file structure, the same logic in two places, code that can no
 longer run, a unit that has taken on several jobs, a flag or TODO whose
 condition has resolved, drift from the codebase's own conventions.
 
@@ -42,6 +44,8 @@ none.
 
 Format of the report:
 
+- At the top provide a histogram distribution of the file sizes and cyclomatic
+  complexities.
 - One section per surfaced finding: its number, a one-line title, its entropy
   effect, the problem, its fix and the benefits of the fix in one or two
   sentences each, "If I'm wrong" with the cost, and its choices.
