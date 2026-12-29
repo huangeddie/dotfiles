@@ -140,7 +140,8 @@ chezmoi apply --override-data '{"upgradePackages":true}'
 Do not add network or production-package QA to automated CI; run any real
 package changes manually on the intended machine.
 
-## Chezmoi sync
+## Agent sync
 
-Use `chezmoi-sync`, [source](dot_local/bin/executable_chezmoi-sync), to sync /
-verify that our upstream modules are in sync with the latest versions.
+Use `agent-sync`, [source](dot_local/bin/executable_agent-sync), to check and
+sync upstream agent skills and layered `.agents/` inputs locally (distinct from
+`czsync`, which pushes and applies dotfiles across Rex hosts).

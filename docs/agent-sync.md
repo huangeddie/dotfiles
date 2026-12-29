@@ -1,13 +1,13 @@
-# Chezmoi sync
+# Agent sync
 
-`chezmoi-sync` checks deployed Superpowers skills against their upstream Git
+`agent-sync` checks deployed Superpowers skills against their upstream Git
 branch and compares chezmoi's rendered state with deployed `.agents/` files.
 Snapshots include contents, executable bits, and symlink targets. It uses the
 configured chezmoi source and destination.
 
 ```sh
-chezmoi-sync --check        # 0 current, 1 stale, 2 error
-chezmoi-sync                # Apply and verify managed agent files
+agent-sync --check        # 0 current, 1 stale, 2 error
+agent-sync                # Apply and verify managed agent files
 ```
 
 Both modes require network access: the Superpowers check shallow-clones the
@@ -55,7 +55,7 @@ dotfiles.
 Disk and live upstream checks must pass during verification; if upstream
 changes during sync, verification can fail and the command must be rerun.
 
-This command replaces `sync-upstream`, `sync-codex`,
+This command replaces `chezmoi-sync`, `sync-upstream`, `sync-codex`,
 `check-superpowers-freshness`, and `refresh-codex`; chezmoi removes the old
 executables on apply. `--refresh` remains an alias for `--sync`.
 
@@ -66,14 +66,14 @@ Requires Python 3, Git, and chezmoi.
 Deterministic unit tests use fake command runners and in-memory filesystem data:
 
 ```sh
-python3 tests/chezmoi-sync.test.py
+python3 tests/agent-sync.test.py
 ```
 
 Manual QA exercises real filesystem and chezmoi effects in temporary fixtures:
 
 ```sh
-python3 docs/qa/chezmoi-sync.py
-chezmoi-sync --check  # Live network checks
+python3 docs/qa/agent-sync.py
+agent-sync --check  # Live network checks
 ```
 
 Keep QA out of hooks and CI.

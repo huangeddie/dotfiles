@@ -10,6 +10,7 @@
 .local/bin/sync-codex
 .local/bin/sync-upstream
 .local/bin/check-superpowers-freshness
+.local/bin/chezmoi-sync
 .agents/packages/devops/skills/chezmoi
 .config/systemd/user/ydotoold.service
 .agents/plugins
