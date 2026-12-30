@@ -151,3 +151,79 @@ sync_out=$(
 ) || status=$?
 [ "$status" -eq 3 ] || fail "--sync without hosts exited $status, expected 3: $sync_out"
 grep -Fq 'no other Rex hosts' <<<"$sync_out" || fail "--sync did not explain the missing hosts: $sync_out"
+
+# 12. --harness and --if-older-than require --record, and unknown harnesses fail clearly.
+status=0
+harness_no_record=$(XDG_CONFIG_HOME="$source_dir/dot_config" sh "$launcher" --harness agy </dev/null 2>&1) || status=$?
+[ "$status" -ne 0 ] || fail "--harness without --record unexpectedly succeeded"
+grep -Fq -- '--harness' <<<"$harness_no_record" || fail "--harness error missing flag: $harness_no_record"
+
+status=0
+age_no_record=$(XDG_CONFIG_HOME="$source_dir/dot_config" sh "$launcher" --if-older-than 900 </dev/null 2>&1) || status=$?
+[ "$status" -ne 0 ] || fail "--if-older-than without --record unexpectedly succeeded"
+grep -Fq -- '--if-older-than' <<<"$age_no_record" || fail "--if-older-than error missing flag: $age_no_record"
+
+# 13. --record --harness and --if-older-than run headless without @opentui/core and throttle 0%-used checks.
+agy_log="$test_root/fake-agy.log"
+: >"$agy_log"
+cat >"$fake_bin/fake-agy" <<SH
+#!/bin/sh
+echo called >>"$agy_log"
+printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","name":"5h","window":"5h","remaining_fraction":1.0,"reset_time":"2099-01-01T05:00:00Z"}]}]}}}'
+SH
+chmod +x "$fake_bin/fake-agy"
+
+throttled_cfg="$test_root/throttled-config.toml"
+cat >"$throttled_cfg" <<'TOML'
+[harnesses.agy]
+command = "fake-agy"
+models = ["gemini-4-neon-high"]
+
+[harnesses.other]
+command = "sh"
+models = ["demo-1"]
+TOML
+throttled_db="$test_root/state/throttled.sqlite"
+
+status=0
+unknown_out=$(
+  PATH="$fake_bin:$PATH" \
+  XDG_CONFIG_HOME="$headless_xdg" \
+  AGENT_LAUNCHER_CONFIG="$throttled_cfg" \
+  TOKENS_HISTORY_DB="$throttled_db" \
+  sh "$launcher" --record --harness does-not-exist </dev/null 2>&1
+) || status=$?
+[ "$status" -ne 0 ] || fail "--record --harness does-not-exist unexpectedly succeeded"
+grep -Fq 'unknown harness' <<<"$unknown_out" || fail "unknown harness error missing detail: $unknown_out"
+
+first_rec=$(
+  PATH="$fake_bin:$PATH" \
+  XDG_CONFIG_HOME="$headless_xdg" \
+  AGENT_LAUNCHER_CONFIG="$throttled_cfg" \
+  TOKENS_HISTORY_DB="$throttled_db" \
+  sh "$launcher" --record --harness agy --if-older-than 900 </dev/null 2>&1
+)
+grep -Fq 'agy' <<<"$first_rec" || fail "first throttled --record missing agy output: $first_rec"
+! grep -Fq 'other' <<<"$first_rec" || fail "--harness agy unexpectedly recorded other harness: $first_rec"
+[ -f "$throttled_db" ] || fail "throttled --record did not create SQLite DB"
+[ "$(wc -l <"$agy_log" | tr -d ' ')" = "1" ] || fail "expected 1 fake-agy call, got $(wc -l <"$agy_log")"
+
+second_rec=$(
+  PATH="$fake_bin:$PATH" \
+  XDG_CONFIG_HOME="$headless_xdg" \
+  AGENT_LAUNCHER_CONFIG="$throttled_cfg" \
+  TOKENS_HISTORY_DB="$throttled_db" \
+  sh "$launcher" --record --harness agy --if-older-than 900 </dev/null 2>&1
+)
+grep -Fq 'skipped' <<<"$second_rec" || fail "second throttled --record did not skip: $second_rec"
+[ "$(wc -l <"$agy_log" | tr -d ' ')" = "1" ] || fail "throttled --record unexpectedly re-ran fake-agy"
+
+forced_rec=$(
+  PATH="$fake_bin:$PATH" \
+  XDG_CONFIG_HOME="$headless_xdg" \
+  AGENT_LAUNCHER_CONFIG="$throttled_cfg" \
+  TOKENS_HISTORY_DB="$throttled_db" \
+  sh "$launcher" --record --harness agy </dev/null 2>&1
+)
+grep -Fq 'agy' <<<"$forced_rec" || fail "plain --record --harness agy missing output: $forced_rec"
+[ "$(wc -l <"$agy_log" | tr -d ' ')" = "2" ] || fail "plain --record --harness agy did not bypass throttle"

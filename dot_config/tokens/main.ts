@@ -48,18 +48,20 @@ import { encodeHistory, syncHistory } from "./sync";
 /** Exit status of --sync when no other machine is configured. */
 const NO_PEERS_EXIT_CODE = 3;
 
-const HELP = `Usage: tokens [--interval SECONDS] [--record | --backfill | --sync | --export] [--help]
+const HELP = `Usage: tokens [--interval SECONDS] [--record [--harness NAME] [--if-older-than SECONDS] | --backfill | --sync | --export] [--help]
 
 Live terminal dashboard for quota capacity and local token usage across the
 harnesses configured for \`a\` (~/.config/agent-launcher/config.toml).
 
 Options:
-  --interval SECONDS  Seconds between quota polls of harnesses in use (default: ${DEFAULT_INTERVAL_SECONDS})
-  --record            Poll once without opening the TUI and record live quota history
-  --backfill          Import historical Codex quota snapshots from local session logs
-  --sync              Merge quota history from your other Rex machines into this one
-  --export            Print this machine's quota history for another machine's --sync
-  -h, --help          Show help without opening the terminal UI
+  --interval SECONDS       Seconds between quota polls of harnesses in use (default: ${DEFAULT_INTERVAL_SECONDS})
+  --record                 Poll once without opening the TUI and record live quota history
+  --harness NAME           With --record, poll only the named harness from config.toml
+  --if-older-than SECONDS  With --record, skip harnesses checked within SECONDS or rate-limited
+  --backfill               Import historical Codex quota snapshots from local session logs
+  --sync                   Merge quota history from your other Rex machines into this one
+  --export                 Print this machine's quota history for another machine's --sync
+  -h, --help               Show help without opening the terminal UI
 
 Keys:
   ↑/↓ or j/k          Select harness
@@ -210,10 +212,21 @@ async function runRecordOnce(
   harnesses: readonly HarnessConfig[],
   ctx: CollectorContext,
   dbPath: string,
+  options: { harness: string | null; ifOlderThanSeconds: number | null },
 ): Promise<void> {
+  let targetHarnesses = harnesses;
+  if (options.harness !== null) {
+    const matched = harnesses.find(h => h.name === options.harness);
+    if (!matched) {
+      throw new Error(`unknown harness: ${options.harness}`);
+    }
+    targetHarnesses = [matched];
+  }
   const store = createSqliteHistoryStore(dbPath);
   try {
-    const result = await runRecordBatch(harnesses, ctx, store);
+    const result = await runRecordBatch(targetHarnesses, ctx, store, {
+      ifOlderThanSeconds: options.ifOlderThanSeconds,
+    });
     for (const line of result.lines) {
       console.log(line);
     }
@@ -359,7 +372,10 @@ async function main(): Promise<void> {
     process.on("SIGINT", onSigint);
     process.on("SIGTERM", onSigterm);
     try {
-      await runRecordOnce(currentHarnesses, ctx, historyDbPath);
+      await runRecordOnce(currentHarnesses, ctx, historyDbPath, {
+        harness: options.harness,
+        ifOlderThanSeconds: options.ifOlderThanSeconds,
+      });
     } finally {
       abortChildren();
       process.off("SIGINT", onSigint);
@@ -496,26 +512,45 @@ async function main(): Promise<void> {
           .harnesses.filter(({ name, buckets }) => !onlyIfNeeded || activity.needsFetch(name, buckets, nowMs))
           .map(({ name }) => name),
       );
+      const recordCheckSafe = (harnessName: string, checkedAtMs: number, retryAtMs: number | null): string | null => {
+        if (historyStore === null) return null;
+        try {
+          historyStore.recordCheck(harnessName, checkedAtMs, retryAtMs);
+          return null;
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          return sanitizeTerminalText(detail, 160) || "history write failed";
+        }
+      };
+
       void coordinator.refreshAll(
         currentHarnesses.filter(({ name }) => due.has(name)),
         snapshot => {
           if (finished) return;
           activity.fetchFinished(snapshot.name, snapshot.status === "live");
           const nowMs = Date.now();
-          const shouldWrite =
+          const shouldRecordCheck =
+            historyStore !== null &&
+            snapshot.status !== "missing" &&
+            snapshot.status !== "unsupported";
+          const shouldWriteSnapshot =
             historyStore !== null &&
             snapshot.status === "live" &&
             snapshot.source === "live" &&
             snapshot.buckets.length > 0;
           let writeError: string | null = null;
-          if (shouldWrite) {
+          if (shouldRecordCheck) {
+            writeError = recordCheckSafe(snapshot.name, nowMs, snapshot.retryAtMs ?? null);
+          }
+          if (shouldWriteSnapshot) {
             try {
               historyStore.recordLiveSnapshot(snapshot, nowMs);
             } catch (error) {
               const detail = error instanceof Error ? error.message : String(error);
-              writeError = sanitizeTerminalText(detail, 160) || "history write failed";
+              writeError ??= sanitizeTerminalText(detail, 160) || "history write failed";
             }
           }
+          const shouldWrite = shouldRecordCheck || shouldWriteSnapshot;
           const shouldRead = historyStore !== null && snapshot.buckets.length > 0;
           const { paces, warning: readError } = computeSnapshotPaces(snapshot, historyStore, nowMs);
           if (shouldWrite || shouldRead) {
@@ -535,6 +570,10 @@ async function main(): Promise<void> {
           if (!finished) {
             const nowMs = Date.now();
             activity.fetchStarted(harnessName, nowMs);
+            if (historyStore !== null) {
+              const writeError = recordCheckSafe(harnessName, nowMs, null);
+              updateHistoryWarn({ wrote: true, writeError });
+            }
             controller.dispatch({ type: "refreshStart", harnessName, nowMs });
           }
         },
