@@ -2,7 +2,9 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HarnessConfig } from "../agent-launcher/select";
+import { parseCodexRateLimits } from "./collectors/codex";
 import { createRefreshCoordinator, type CollectorContext } from "./collectors/registry";
+import type { FileSystem } from "./collectors/types";
 import { sanitizeTerminalText, type HarnessSnapshot, type QuotaBucket } from "./model";
 
 export const MIN_HISTORICAL_SAMPLES = 3;
@@ -34,12 +36,32 @@ export interface BucketPace {
   deltaPercent: number;
   signal: PaceSignal;
   sampleCount: number;
+  historicalMin: number | null;
+  historicalP25: number | null;
   historicalMedian: number | null;
+  historicalP75: number | null;
+  historicalMax: number | null;
   historicalMean: number | null;
+}
+
+export interface BackfillWindowRecord {
+  harness: string;
+  bucketId: string;
+  windowKind: string;
+  durationMs: number;
+  resetAtMs: number;
+  bins: ReadonlyMap<number, { usedPercent: number; sampledAtMs: number }>;
+}
+
+export interface BackfillSummary {
+  scannedFiles: number;
+  windowsRecorded: number;
+  samplesRecorded: number;
 }
 
 export interface HistoryStore {
   recordLiveSnapshot(snapshot: HarnessSnapshot, nowMs: number): void;
+  recordWindowBins(record: BackfillWindowRecord): number;
   getHistoricalBinUsedPercents(
     harness: string,
     bucket: QuotaBucket,
@@ -109,14 +131,16 @@ export function computeWindowProgress(bucket: QuotaBucket, nowMs: number): Windo
   };
 }
 
-function medianRounded(values: readonly number[]): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) {
-    return Math.round(sorted[mid]!);
+function percentileRounded(sorted: readonly number[], p: number): number | null {
+  if (sorted.length === 0) return null;
+  const idx = (sorted.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) {
+    return Math.round(sorted[lo]!);
   }
-  return Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
+  const frac = idx - lo;
+  return Math.round(sorted[lo]! + (sorted[hi]! - sorted[lo]!) * frac);
 }
 
 function meanRounded(values: readonly number[]): number | null {
@@ -135,19 +159,32 @@ export function computePaceComparison(
     return null;
   }
 
-  const validSamples = historicalUsedPercents.filter(v => Number.isFinite(v));
+  const validSamples = historicalUsedPercents.filter(v => Number.isFinite(v)).sort((a, b) => a - b);
   const sampleCount = validSamples.length;
-  const historicalMedian = medianRounded(validSamples);
+  const historicalMin = sampleCount > 0 ? Math.round(validSamples[0]!) : null;
+  const historicalP25 = percentileRounded(validSamples, 0.25);
+  const historicalMedian = percentileRounded(validSamples, 0.5);
+  const historicalP75 = percentileRounded(validSamples, 0.75);
+  const historicalMax = sampleCount > 0 ? Math.round(validSamples[sampleCount - 1]!) : null;
   const historicalMean = meanRounded(validSamples);
 
   const currentUsedPercent = Math.max(0, Math.min(100, Math.round(100 - bucket.remainingPercent)));
-  const useHistorical = sampleCount >= MIN_HISTORICAL_SAMPLES && historicalMedian !== null;
+  const useHistorical =
+    sampleCount >= MIN_HISTORICAL_SAMPLES &&
+    historicalMedian !== null &&
+    historicalP25 !== null &&
+    historicalP75 !== null;
   const baselineKind: PaceBaselineKind = useHistorical ? "median" : "pace";
   const baselinePercent = useHistorical ? historicalMedian : progress.elapsedPercent;
   const deltaPercent = currentUsedPercent - baselinePercent;
 
-  const signal: PaceSignal =
-    deltaPercent < -NEUTRAL_DELTA_THRESHOLD
+  const signal: PaceSignal = useHistorical
+    ? currentUsedPercent < historicalP25
+      ? "under"
+      : currentUsedPercent > historicalP75
+        ? "over"
+        : "on-pace"
+    : deltaPercent < -NEUTRAL_DELTA_THRESHOLD
       ? "under"
       : deltaPercent > NEUTRAL_DELTA_THRESHOLD
         ? "over"
@@ -162,7 +199,11 @@ export function computePaceComparison(
     deltaPercent,
     signal,
     sampleCount,
+    historicalMin,
+    historicalP25,
     historicalMedian,
+    historicalP75,
+    historicalMax,
     historicalMean,
   };
 }
@@ -313,12 +354,64 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
     }
   });
 
+  const recordWindowBinsTransaction = db.transaction((record: BackfillWindowRecord): number => {
+    if (record.bins.size === 0) return 0;
+    let maxUsed = 0;
+    let lastSeen = 0;
+    for (const sample of record.bins.values()) {
+      const clamped = Math.max(0, Math.min(100, Math.round(sample.usedPercent)));
+      if (clamped > maxUsed) maxUsed = clamped;
+      if (sample.sampledAtMs > lastSeen) lastSeen = sample.sampledAtMs;
+    }
+    if (maxUsed <= 0) return 0;
+
+    const tolerance = clusterToleranceMs(record.durationMs);
+    const existing = findWindowStmt.get(
+      record.harness,
+      record.bucketId,
+      record.resetAtMs - tolerance,
+      record.resetAtMs + tolerance,
+    );
+
+    let windowId: number;
+    if (existing) {
+      windowId = existing.id;
+      updateWindowStmt.run(maxUsed, lastSeen, windowId);
+    } else {
+      const inserted = insertWindowStmt.get(
+        record.harness,
+        record.bucketId,
+        record.windowKind,
+        record.durationMs,
+        record.resetAtMs - record.durationMs,
+        record.resetAtMs,
+        maxUsed,
+        lastSeen,
+      );
+      if (!inserted) return 0;
+      windowId = inserted.id;
+    }
+
+    let upserted = 0;
+    for (const [bin, sample] of record.bins.entries()) {
+      if (bin < 0 || bin > 19) continue;
+      const clamped = Math.max(0, Math.min(100, Math.round(sample.usedPercent)));
+      upsertSampleStmt.run(windowId, bin, clamped, sample.sampledAtMs);
+      upserted++;
+    }
+    return upserted;
+  });
+
   return {
     recordLiveSnapshot(snapshot: HarnessSnapshot, nowMs: number): void {
       if (snapshot.status !== "live" || snapshot.source !== "live" || snapshot.buckets.length === 0) {
         return;
       }
       recordTransaction.immediate(snapshot, nowMs);
+    },
+
+    recordWindowBins(record: BackfillWindowRecord): number {
+      return recordWindowBinsTransaction.immediate(record);
     },
 
     getHistoricalBinUsedPercents(
@@ -424,4 +517,152 @@ export async function runRecordBatch(
     writeErrors.length > 0 || (supportedAvailable > 0 && liveSucceeded === 0) ? 1 : 0;
 
   return { lines, writeErrors, exitCode };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+interface PendingBackfillWindow {
+  bucketId: string;
+  windowKind: string;
+  durationMs: number;
+  resetAtMs: number;
+  maxUsedPercent: number;
+  bins: Map<number, { usedPercent: number; sampledAtMs: number }>;
+}
+
+export async function backfillCodexSessions(deps: {
+  fs: FileSystem;
+  codexHome: string;
+  store: HistoryStore;
+  nowMs: number;
+  harnessName?: string;
+}): Promise<BackfillSummary> {
+  const harness = deps.harnessName ?? "codex";
+  const sessionsDir = join(deps.codexHome, "sessions");
+  const files = await deps.fs.listFiles(sessionsDir, ".jsonl");
+  if (files.length === 0) {
+    return { scannedFiles: 0, windowsRecorded: 0, samplesRecorded: 0 };
+  }
+
+  const windowsByBucket = new Map<string, PendingBackfillWindow[]>();
+  let scannedFiles = 0;
+
+  for (const file of [...files].sort((a, b) => a.mtimeMs - b.mtimeMs || a.path.localeCompare(b.path))) {
+    const text = await deps.fs.readText(file.path);
+    if (text === null) continue;
+    scannedFiles++;
+
+    for (const rawLine of text.split("\n")) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      let entry: unknown;
+      try {
+        entry = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+      if (
+        !isPlainRecord(entry) ||
+        entry.type !== "event_msg" ||
+        !isPlainRecord(entry.payload) ||
+        entry.payload.type !== "token_count" ||
+        !isPlainRecord(entry.payload.rate_limits)
+      ) {
+        continue;
+      }
+      const tsMs = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
+      if (!Number.isFinite(tsMs)) continue;
+
+      let parsed;
+      try {
+        parsed = parseCodexRateLimits(entry.payload.rate_limits);
+      } catch {
+        continue;
+      }
+
+      for (const bucket of parsed.buckets) {
+        const progress = computeWindowProgress(bucket, tsMs);
+        if (progress === null) continue;
+        const usedPercent = Math.max(0, Math.min(100, Math.round(100 - bucket.remainingPercent)));
+        const tolerance = clusterToleranceMs(progress.durationMs);
+
+        let list = windowsByBucket.get(bucket.id);
+        if (!list) {
+          list = [];
+          windowsByBucket.set(bucket.id, list);
+        }
+
+        let target = list.find(w => Math.abs(w.resetAtMs - progress.resetAtMs) <= tolerance);
+        let bin = progress.progressBin;
+        if (!target) {
+          if (usedPercent === 0) continue;
+          target = {
+            bucketId: bucket.id,
+            windowKind: bucket.window,
+            durationMs: progress.durationMs,
+            resetAtMs: progress.resetAtMs,
+            maxUsedPercent: usedPercent,
+            bins: new Map(),
+          };
+          list.push(target);
+        } else {
+          if (usedPercent > target.maxUsedPercent) {
+            target.maxUsedPercent = usedPercent;
+          }
+          const anchoredRem = target.resetAtMs - tsMs;
+          if (anchoredRem >= 0 && anchoredRem <= progress.durationMs + CLOCK_SKEW_TOLERANCE_MS) {
+            const anchoredElapsed = Math.max(0, Math.min(1, 1 - anchoredRem / progress.durationMs));
+            bin = Math.min(19, Math.floor(anchoredElapsed * 20));
+          }
+        }
+
+        const prevSample = target.bins.get(bin);
+        if (!prevSample || tsMs >= prevSample.sampledAtMs) {
+          target.bins.set(bin, { usedPercent, sampledAtMs: tsMs });
+        }
+      }
+    }
+  }
+
+  let windowsRecorded = 0;
+  let samplesRecorded = 0;
+
+  for (const list of windowsByBucket.values()) {
+    for (const win of list) {
+      if (win.maxUsedPercent <= 0 || win.bins.size === 0) continue;
+
+      // For completed windows, carry forward the final observed usedPercent into remaining bins
+      // (within a fixed window, usage is monotonically non-decreasing; carrying forward removes
+      // late-window survivorship bias toward 100%-capped sessions).
+      if (win.resetAtMs <= deps.nowMs) {
+        let lastBin = -1;
+        for (const bin of win.bins.keys()) {
+          if (bin > lastBin) lastBin = bin;
+        }
+        const lastSample = win.bins.get(lastBin);
+        if (lastSample && lastBin >= 0 && lastBin < 19) {
+          for (let b = lastBin + 1; b <= 19; b++) {
+            win.bins.set(b, { usedPercent: lastSample.usedPercent, sampledAtMs: win.resetAtMs });
+          }
+        }
+      }
+
+      const upserted = deps.store.recordWindowBins({
+        harness,
+        bucketId: win.bucketId,
+        windowKind: win.windowKind,
+        durationMs: win.durationMs,
+        resetAtMs: win.resetAtMs,
+        bins: win.bins,
+      });
+      if (upserted > 0) {
+        windowsRecorded++;
+        samplesRecorded += upserted;
+      }
+    }
+  }
+
+  return { scannedFiles, windowsRecorded, samplesRecorded };
 }

@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { HarnessConfig } from "../dot_config/agent-launcher/select";
 import type { CollectorContext } from "../dot_config/tokens/collectors/registry";
+import type { FileEntry, FileSystem } from "../dot_config/tokens/collectors/types";
 import {
   MIN_HISTORICAL_SAMPLES,
   NEUTRAL_DELTA_THRESHOLD,
+  backfillCodexSessions,
   clusterToleranceMs,
   computePaceComparison,
   computeWindowProgress,
@@ -118,11 +120,15 @@ describe("tokens history", () => {
       deltaPercent: -20,
       signal: "under",
       sampleCount: 0,
+      historicalMin: null,
+      historicalP25: null,
       historicalMedian: null,
+      historicalP75: null,
+      historicalMax: null,
       historicalMean: null,
     });
 
-    // 2 samples -> still linear pace, but historicalMedian and historicalMean populated
+    // 2 samples -> still linear pace, but quartiles and mean populated
     const cold2 = computePaceComparison(makeBucket({ remainingPercent: 70 }), nowMs, [60, 80]);
     expect(cold2).toEqual({
       elapsedPercent: 50,
@@ -133,11 +139,15 @@ describe("tokens history", () => {
       deltaPercent: -20,
       signal: "under",
       sampleCount: 2,
+      historicalMin: 60,
+      historicalP25: 65,
       historicalMedian: 70,
+      historicalP75: 75,
+      historicalMax: 80,
       historicalMean: 70,
     });
 
-    // 4 samples -> switches to median
+    // 4 samples -> switches to median & quartile signals
     const hist = computePaceComparison(makeBucket({ remainingPercent: 50 }), nowMs, [60, 70, 70, 90]);
     expect(hist).toEqual({
       elapsedPercent: 50,
@@ -148,16 +158,52 @@ describe("tokens history", () => {
       deltaPercent: -20,
       signal: "under",
       sampleCount: 4,
+      historicalMin: 60,
+      historicalP25: 68,
       historicalMedian: 70,
+      historicalP75: 75,
+      historicalMax: 90,
       historicalMean: 73,
     });
 
-    // Neutral threshold ±5%
-    expect(computePaceComparison(makeBucket({ remainingPercent: 55 }), nowMs, [])?.signal).toBe("on-pace"); // delta -5
-    expect(computePaceComparison(makeBucket({ remainingPercent: 50 }), nowMs, [])?.signal).toBe("on-pace"); // delta 0
-    expect(computePaceComparison(makeBucket({ remainingPercent: 45 }), nowMs, [])?.signal).toBe("on-pace"); // delta +5
-    expect(computePaceComparison(makeBucket({ remainingPercent: 44 }), nowMs, [])?.signal).toBe("over"); // delta +6
-    expect(computePaceComparison(makeBucket({ remainingPercent: 56 }), nowMs, [])?.signal).toBe("under"); // delta -6
+    // Neutral threshold ±5% (cold start)
+    expect(computePaceComparison(makeBucket({ remainingPercent: 55 }), nowMs, [])?.signal).toBe("on-pace");
+    expect(computePaceComparison(makeBucket({ remainingPercent: 50 }), nowMs, [])?.signal).toBe("on-pace");
+    expect(computePaceComparison(makeBucket({ remainingPercent: 45 }), nowMs, [])?.signal).toBe("on-pace");
+    expect(computePaceComparison(makeBucket({ remainingPercent: 44 }), nowMs, [])?.signal).toBe("over");
+    expect(computePaceComparison(makeBucket({ remainingPercent: 56 }), nowMs, [])?.signal).toBe("under");
+  });
+
+  test("computePaceComparison_computes_quartiles_and_uses_p25_p75_signals_at_3_plus_samples", () => {
+    const resetMs = Date.parse("2026-12-30T05:00:00Z");
+    const nowMs = resetMs - FIVE_HOURS_MS / 2;
+
+    const single = computePaceComparison(makeBucket({ remainingPercent: 70 }), nowMs, [60]);
+    expect(single?.historicalMin).toBe(60);
+    expect(single?.historicalP25).toBe(60);
+    expect(single?.historicalMedian).toBe(60);
+    expect(single?.historicalP75).toBe(60);
+    expect(single?.historicalMax).toBe(60);
+    expect(single?.baselineKind).toBe("pace");
+
+    // 9 skewed samples matching real Codex distribution
+    const samples9 = [6, 30, 57, 65, 74, 88, 100, 100, 100];
+    const underP25 = computePaceComparison(makeBucket({ remainingPercent: 50 }), nowMs, samples9);
+    expect(underP25?.historicalMin).toBe(6);
+    expect(underP25?.historicalP25).toBe(57);
+    expect(underP25?.historicalMedian).toBe(74);
+    expect(underP25?.historicalP75).toBe(100);
+    expect(underP25?.historicalMax).toBe(100);
+    expect(underP25?.signal).toBe("under");
+
+    const insideIqr = computePaceComparison(makeBucket({ remainingPercent: 40 }), nowMs, samples9);
+    expect(insideIqr?.signal).toBe("on-pace");
+
+    // 4 samples: p25=48, med=55, p75=63
+    const samples4 = [40, 50, 60, 70];
+    expect(computePaceComparison(makeBucket({ remainingPercent: 26 }), nowMs, samples4)?.signal).toBe("over"); // used 74 > 63
+    expect(computePaceComparison(makeBucket({ remainingPercent: 45 }), nowMs, samples4)?.signal).toBe("on-pace"); // used 55
+    expect(computePaceComparison(makeBucket({ remainingPercent: 55 }), nowMs, samples4)?.signal).toBe("under"); // used 45 < 48
   });
 
   test("sqliteHistoryStore_clusters_jittered_resets_deduplicates_bins_and_excludes_current_and_idle_windows", () => {
@@ -232,7 +278,11 @@ describe("tokens history", () => {
         deltaPercent: -20,
         signal: "under",
         sampleCount: 3,
+        historicalMin: 60,
+        historicalP25: 65,
         historicalMedian: 70,
+        historicalP75: 75,
+        historicalMax: 80,
         historicalMean: 70,
       });
     } finally {
@@ -314,6 +364,7 @@ describe("tokens history", () => {
       recordLiveSnapshot() {
         throw new Error("SQLITE_READONLY: attempt to write a readonly database");
       },
+      recordWindowBins() { return 0; },
       getHistoricalBinUsedPercents() { return []; },
       computePaces() { return {}; },
       close() {},
@@ -395,6 +446,107 @@ describe("tokens history", () => {
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("backfillCodexSessions_imports_completed_windows_with_carry_forward_keeps_active_observed_only_and_is_idempotent", async () => {
+    const nowMs = Date.parse("2026-12-30T02:30:00Z");
+    const w1Reset = Date.parse("2026-12-26T05:00:00Z"); // completed, stopped at bin 4 with 46%
+    const w2Reset = Date.parse("2026-12-27T05:00:00Z"); // completed, hit 80% at bin 10
+    const w3Reset = Date.parse("2026-12-28T05:00:00Z"); // completed, hit 100% at bin 10
+    const idleReset = Date.parse("2026-12-29T05:00:00Z"); // completed, 0% used -> skip
+    const activeReset = Date.parse("2026-12-30T05:00:00Z"); // active (> nowMs), observed only at bin 2
+
+    const event = (tsMs: number, usedPercent: number, resetMs: number) =>
+      JSON.stringify({
+        timestamp: new Date(tsMs).toISOString(),
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          rate_limits: {
+            limit_id: "codex",
+            primary: {
+              used_percent: usedPercent,
+              window_minutes: 300,
+              resets_at: Math.floor(resetMs / 1000),
+            },
+          },
+        },
+      });
+
+    const files: Record<string, string> = {
+      "/codex/sessions/2026/12/26/a.jsonl": [
+        // Window 1: observed at bin 4 (22% elapsed) with 46% used -> completed, should carry forward to bin 10!
+        event(w1Reset - FIVE_HOURS_MS * 0.78, 46, w1Reset),
+        // Window 2: observed at bin 10 with 80% used
+        event(w2Reset - FIVE_HOURS_MS * 0.5, 80, w2Reset),
+      ].join("\n"),
+      "/codex/sessions/2026/12/28/b.jsonl": [
+        // Window 3: observed at bin 10 with 100% used
+        event(w3Reset - FIVE_HOURS_MS * 0.5, 100, w3Reset),
+        // Idle 0% window: must not be recorded
+        event(idleReset - FIVE_HOURS_MS * 0.5, 0, idleReset),
+        // Active window (> nowMs): observed at bin 2 (12% elapsed) with 30% -> must NOT carry forward to bin 10
+        event(activeReset - FIVE_HOURS_MS * 0.88, 30, activeReset),
+      ].join("\n"),
+    };
+
+    const fakeFs: FileSystem = {
+      async readText(path) {
+        return files[path] ?? null;
+      },
+      async listFiles(dir, suffix): Promise<FileEntry[]> {
+        return Object.keys(files)
+          .filter(p => p.startsWith(dir) && p.endsWith(suffix))
+          .map(p => ({ path: p, mtimeMs: nowMs }));
+      },
+    };
+
+    const store = createSqliteHistoryStore(":memory:");
+    try {
+      const first = await backfillCodexSessions({
+        fs: fakeFs,
+        codexHome: "/codex",
+        store,
+        nowMs,
+      });
+      expect(first.scannedFiles).toBe(2);
+      expect(first.windowsRecorded).toBe(4); // w1, w2, w3, active (idle skipped)
+
+      // Querying at bin 10 for a future/different window sees w1 (carried forward 46%), w2 (80%), w3 (100%)
+      // and does NOT see active window (no carry-forward for active windows) or idle window.
+      const probeReset = Date.parse("2026-12-31T05:00:00Z");
+      const probeBucket = makeBucket({
+        id: "codex:primary",
+        group: "codex",
+        label: "5h",
+        window: "5h",
+        remainingPercent: 50,
+        resetAt: new Date(probeReset).toISOString(),
+      });
+      const paceBin10 = store.computePaces("codex", [probeBucket], probeReset - FIVE_HOURS_MS * 0.5);
+      expect(paceBin10["codex:primary"]?.sampleCount).toBe(3);
+      expect(paceBin10["codex:primary"]?.historicalMin).toBe(46);
+      expect(paceBin10["codex:primary"]?.historicalMedian).toBe(80);
+      expect(paceBin10["codex:primary"]?.historicalMax).toBe(100);
+
+      // Querying at bin 2 sees active window (30%) as well
+      const paceBin2 = store.computePaces("codex", [probeBucket], probeReset - FIVE_HOURS_MS * 0.88);
+      expect(paceBin2["codex:primary"]?.sampleCount).toBe(1);
+      expect(paceBin2["codex:primary"]?.historicalMedian).toBe(30);
+
+      // Idempotent second run
+      await backfillCodexSessions({
+        fs: fakeFs,
+        codexHome: "/codex",
+        store,
+        nowMs,
+      });
+      const paceAfterSecond = store.computePaces("codex", [probeBucket], probeReset - FIVE_HOURS_MS * 0.5);
+      expect(paceAfterSecond["codex:primary"]?.sampleCount).toBe(3);
+      expect(paceAfterSecond["codex:primary"]?.historicalMedian).toBe(80);
+    } finally {
+      store.close();
     }
   });
 });
