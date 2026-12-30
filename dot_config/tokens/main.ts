@@ -26,6 +26,7 @@ import {
   computePaceComparison,
   computeWindowProgress,
   createSqliteHistoryStore,
+  isTrackableHarness,
   resolveHistoryDbPath,
   runRecordBatch,
   type BucketPace,
@@ -512,7 +513,11 @@ async function main(): Promise<void> {
           .harnesses.filter(({ name, buckets }) => !onlyIfNeeded || activity.needsFetch(name, buckets, nowMs))
           .map(({ name }) => name),
       );
-      const recordCheckSafe = (harnessName: string, checkedAtMs: number, retryAtMs: number | null): string | null => {
+      const recordCheckSafe = (
+        harnessName: string,
+        checkedAtMs: number,
+        retryAtMs?: number | null,
+      ): string | null => {
         if (historyStore === null) return null;
         try {
           historyStore.recordCheck(harnessName, checkedAtMs, retryAtMs);
@@ -570,9 +575,12 @@ async function main(): Promise<void> {
           if (!finished) {
             const nowMs = Date.now();
             activity.fetchStarted(harnessName, nowMs);
-            if (historyStore !== null) {
-              const writeError = recordCheckSafe(harnessName, nowMs, null);
-              updateHistoryWarn({ wrote: true, writeError });
+            const harness = currentHarnesses.find(h => h.name === harnessName);
+            if (historyStore !== null && harness && isTrackableHarness(harness, cmd => Bun.which(cmd))) {
+              const writeError = recordCheckSafe(harnessName, nowMs);
+              if (writeError !== null) {
+                updateHistoryWarn({ wrote: true, writeError });
+              }
             }
             controller.dispatch({ type: "refreshStart", harnessName, nowMs });
           }

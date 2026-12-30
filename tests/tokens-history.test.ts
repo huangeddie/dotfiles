@@ -11,6 +11,7 @@ import {
   computePaceComparison,
   computeWindowProgress,
   createSqliteHistoryStore,
+  isTrackableHarness,
   parseWindowDurationMs,
   resolveHistoryDbPath,
   runRecordBatch,
@@ -793,6 +794,33 @@ describe("tokens history", () => {
     } finally {
       store.close();
     }
+  });
+
+  test("sqliteHistoryStore_recordCheck_preserves_retry_when_omitted_and_clears_when_null_at_newer_time", () => {
+    const store = createSqliteHistoryStore(":memory:");
+    try {
+      const start = 901_000;
+      const retryUntil = start + 1_800_000; // 30m backoff
+      store.recordCheck("claude", start, retryUntil);
+
+      // Omitting retryAtMs (e.g. dashboard onStart) stamps checked_at_ms without wiping retry_at_ms
+      store.recordCheck("claude", start + 30_000);
+      expect(store.claimCheck("claude", start + 30_000 + 900_000, 900_000)).toBe(false);
+
+      // Passing retryAtMs = null at a newer timestamp clears the active backoff
+      store.recordCheck("claude", start + 60_000, null);
+      expect(store.claimCheck("claude", start + 60_000 + 900_000, 900_000)).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("isTrackableHarness_rejects_missing_and_unsupported_harnesses", () => {
+    const claude: HarnessConfig = { name: "claude", command: "claude", modelFlag: "--model", models: [{ name: "opus" }] };
+    const pi: HarnessConfig = { name: "pi", command: "pi", modelFlag: "--model", models: [{ name: "m" }] };
+    expect(isTrackableHarness(claude, () => "/usr/bin/claude")).toBe(true);
+    expect(isTrackableHarness(claude, () => null)).toBe(false);
+    expect(isTrackableHarness(pi, () => "/usr/bin/pi")).toBe(false);
   });
 
   test("runRecordBatch_with_ifOlderThanSeconds_skips_fresh_0_percent_and_rate_limited_harnesses_with_exit_0", async () => {

@@ -82,8 +82,11 @@ export interface HistoryStore {
   ): Record<string, BucketPace>;
   /** Atomically claims a quota check if older than minAgeMs and not rate-limited. */
   claimCheck(harness: string, nowMs: number, minAgeMs: number): boolean;
-  /** Monotonically records a check timestamp and optional rate-limit retryAtMs. */
-  recordCheck(harness: string, checkedAtMs: number, retryAtMs: number | null): void;
+  /**
+   * Monotonically records a check timestamp.
+   * Omit retryAtMs to preserve any active backoff; pass null to clear it at a newer timestamp.
+   */
+  recordCheck(harness: string, checkedAtMs: number, retryAtMs?: number | null): void;
   close(): void;
 }
 
@@ -393,6 +396,13 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       retry_at_ms = NULL
   `);
 
+  const recordCheckStartedStmt = db.query<null, [string, number]>(`
+    INSERT INTO quota_checks (harness, checked_at_ms, retry_at_ms)
+    VALUES (?1, ?2, NULL)
+    ON CONFLICT(harness) DO UPDATE SET
+      checked_at_ms = MAX(quota_checks.checked_at_ms, excluded.checked_at_ms)
+  `);
+
   const recordCheckStmt = db.query<null, [string, number, number | null]>(`
     INSERT INTO quota_checks (harness, checked_at_ms, retry_at_ms)
     VALUES (?1, ?2, ?3)
@@ -426,8 +436,12 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
   );
 
   const recordCheckTransaction = db.transaction(
-    (harness: string, checkedAtMs: number, retryAtMs: number | null): void => {
-      recordCheckStmt.run(harness, checkedAtMs, retryAtMs);
+    (harness: string, checkedAtMs: number, retryAtMs?: number | null): void => {
+      if (retryAtMs === undefined) {
+        recordCheckStartedStmt.run(harness, checkedAtMs);
+      } else {
+        recordCheckStmt.run(harness, checkedAtMs, retryAtMs);
+      }
     },
   );
 
@@ -610,7 +624,7 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       return claimCheckTransaction.immediate(harness, nowMs, minAgeMs);
     },
 
-    recordCheck(harness: string, checkedAtMs: number, retryAtMs: number | null): void {
+    recordCheck(harness: string, checkedAtMs: number, retryAtMs?: number | null): void {
       recordCheckTransaction.immediate(harness, checkedAtMs, retryAtMs);
     },
 
@@ -639,6 +653,13 @@ export function formatRecordSummary(snapshot: HarnessSnapshot): string {
   return `${sanitizeTerminalText(snapshot.name, 32)}\t${snapshot.status}\t${detail}`;
 }
 
+export function isTrackableHarness(
+  harness: HarnessConfig,
+  which: (command: string) => string | null,
+): boolean {
+  return which(harness.command) !== null && resolveCollectorKind(harness) !== "unsupported";
+}
+
 export interface RecordBatchOptions {
   ifOlderThanSeconds?: number | null;
 }
@@ -656,11 +677,7 @@ export async function runRecordBatch(
   const toPoll: HarnessConfig[] = [];
 
   for (const harness of harnesses) {
-    if (
-      minAgeMs !== null &&
-      ctx.which(harness.command) !== null &&
-      resolveCollectorKind(harness) !== "unsupported"
-    ) {
+    if (minAgeMs !== null && isTrackableHarness(harness, ctx.which)) {
       try {
         if (!store.claimCheck(harness.name, ctx.now(), minAgeMs)) {
           skipped.add(harness.name);
