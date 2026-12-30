@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { HarnessConfig } from "../dot_config/agent-launcher/select";
-import { AGY_TIMEOUT_MS, collectAgy, parseAgyUsage } from "../dot_config/tokens/collectors/agy";
+import {
+  AGY_TIMEOUT_MS,
+  collectAgy,
+  collectAgyLocal,
+  parseAgyTranscriptLines,
+  parseAgyUsage,
+} from "../dot_config/tokens/collectors/agy";
 import {
   CODEX_RPC_TIMEOUT_MS,
   collectCodex,
@@ -174,6 +180,137 @@ describe("agy collector", () => {
     const timeoutSnapshot = await collectAgy(agyHarness, { runner: timeoutRunner, now: () => 6_000 });
     expect(timeoutSnapshot.status).toBe("error");
     expect(timeoutSnapshot.error?.toLowerCase()).toContain("timed out");
+  });
+
+  test("parseAgyTranscriptLines_sums_today_model_steps_by_model_and_skips_non_model_and_corrupt_lines", () => {
+    const lines = [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        created_at: "2026-12-30T01:00:00Z",
+        content: "hello",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-29T23:55:00Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 9_999,
+        cache_read_tokens: 50_000,
+        output_tokens: 500,
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-30T01:05:00Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 1_000,
+        cache_read_tokens: 20_000,
+        output_tokens: 400,
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-30T01:10:00Z",
+        model: "gemini-helium-tiered-xhigh",
+        input_tokens: 500,
+        cache_read_tokens: 0,
+        output_tokens: 200,
+      }),
+      '{"step_index":4,"source":"MODEL","created_at":"2026-12-30T01:11:00Z","truncated',
+    ];
+
+    const usage = parseAgyTranscriptLines(lines, dayStart, dayEnd);
+    expect(usage.today).toEqual({
+      inputTokens: 1_500,
+      cachedInputTokens: 20_000,
+      cacheWriteTokens: 0,
+      outputTokens: 600,
+      totalTokens: 22_100,
+    });
+    expect(usage.byModel).toEqual([
+      {
+        model: "gemini-4-neon-high",
+        inputTokens: 1_000,
+        cachedInputTokens: 20_000,
+        cacheWriteTokens: 0,
+        outputTokens: 400,
+        totalTokens: 21_400,
+      },
+      {
+        model: "gemini-helium-tiered-xhigh",
+        inputTokens: 500,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 200,
+        totalTokens: 700,
+      },
+    ]);
+  });
+
+  test("collectAgy_and_collectAgyLocal_attach_today_tokens_from_brain_transcripts", async () => {
+    const transcriptPath = "/home/test/.gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript.jsonl";
+    const otherPath = "/home/test/.gemini/antigravity-cli/brain/conv-1/notes.jsonl";
+    const fs = makeFakeFs({
+      [transcriptPath]: {
+        mtimeMs: Date.parse("2026-12-30T01:05:00Z"),
+        content: JSON.stringify({
+          source: "MODEL",
+          created_at: "2026-12-30T01:05:00Z",
+          model: "gemini-4-neon-high",
+          input_tokens: 2_000,
+          cache_read_tokens: 8_000,
+          output_tokens: 500,
+        }),
+      },
+      [otherPath]: {
+        mtimeMs: Date.parse("2026-12-30T01:05:00Z"),
+        content: JSON.stringify({
+          source: "MODEL",
+          created_at: "2026-12-30T01:05:00Z",
+          model: "ignored",
+          input_tokens: 999_999,
+          cache_read_tokens: 0,
+          output_tokens: 0,
+        }),
+      },
+    });
+
+    const okRunner: ProcessRunner = {
+      async run() {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            status: "SUCCESS",
+            command: { name: "usage", data: { groups: [] } },
+          }),
+          stderr: "",
+        };
+      },
+    };
+
+    const snap = await collectAgy(agyHarness, {
+      runner: okRunner,
+      fs,
+      agyDataDir: "/home/test/.gemini/antigravity-cli",
+      now: () => Date.parse("2026-12-30T02:00:00Z"),
+      dayBounds: fixedDayBounds,
+    });
+    expect(snap.status).toBe("live");
+    expect(snap.localTokens?.today.totalTokens).toBe(10_500);
+    expect(snap.localTokens?.today.outputTokens).toBe(500);
+
+    const emptyLocal = await collectAgyLocal({
+      fs: makeFakeFs({}),
+      agyDataDir: "/home/test/.gemini/antigravity-cli",
+      now: () => Date.parse("2026-12-30T02:00:00Z"),
+      dayBounds: fixedDayBounds,
+    });
+    expect(emptyLocal).toBeNull();
   });
 });
 

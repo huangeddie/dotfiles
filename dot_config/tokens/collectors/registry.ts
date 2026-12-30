@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import type { HarnessConfig } from "../../agent-launcher/select";
 import { sanitizeTerminalText, type HarnessSnapshot, type LocalTokenUsage } from "../model";
-import { collectAgy } from "./agy";
+import { collectAgy, collectAgyLocal } from "./agy";
 import { collectClaude, collectClaudeLocal, type ClaudeCredentialStore } from "./claude";
 import { collectCodex, collectCodexLocal } from "./codex";
 import type { DayBounds, FileSystem, HttpClient, ProcessRunner } from "./types";
@@ -16,6 +16,7 @@ export interface CollectorContext {
   which: (command: string) => string | null;
   claudeConfigDir: string;
   codexHome: string;
+  agyDataDir?: string;
   now: () => number;
   dayBounds: (nowMs: number) => DayBounds;
 }
@@ -55,7 +56,13 @@ export async function collectHarness(
 
   switch (resolveCollectorKind(harness)) {
     case "agy":
-      return collectAgy(harness, { runner: ctx.runner, now: ctx.now });
+      return collectAgy(harness, {
+        runner: ctx.runner,
+        now: ctx.now,
+        fs: ctx.fs,
+        agyDataDir: ctx.agyDataDir,
+        dayBounds: ctx.dayBounds,
+      });
     case "claude":
       return collectClaude(harness, {
         http: ctx.http,
@@ -100,6 +107,15 @@ export async function collectLocalTokens(
     return null;
   }
   switch (resolveCollectorKind(harness)) {
+    case "agy":
+      return ctx.agyDataDir
+        ? collectAgyLocal({
+            fs: ctx.fs,
+            agyDataDir: ctx.agyDataDir,
+            now: ctx.now,
+            dayBounds: ctx.dayBounds,
+          })
+        : null;
     case "claude":
       return collectClaudeLocal({
         fs: ctx.fs,

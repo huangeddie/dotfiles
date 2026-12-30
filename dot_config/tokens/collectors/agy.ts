@@ -1,16 +1,23 @@
+import { basename, join } from "node:path";
 import type { HarnessConfig, ModelConfig } from "../../agent-launcher/select";
 import {
   remainingFromFraction,
   sanitizeTerminalText,
   type HarnessSnapshot,
+  type LocalTokenUsage,
+  type ModelTokenCount,
   type QuotaBucket,
 } from "../model";
-import type { ProcessRunner } from "./types";
+import type { DayBounds, FileSystem, ProcessRunner } from "./types";
 
 export const AGY_TIMEOUT_MS = 15_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonNegativeInt(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 }
 
 function windowLabel(window: string, fallbackName: string): string {
@@ -124,16 +131,183 @@ export function parseAgyUsage(stdout: string, configuredModels: readonly ModelCo
   return buckets;
 }
 
+export function parseAgyTranscriptLines(
+  lines: Iterable<string>,
+  dayStartMs: number,
+  dayEndMs: number,
+): LocalTokenUsage {
+  let inputTokens = 0;
+  let cachedInputTokens = 0;
+  let outputTokens = 0;
+  const byModelMap = new Map<string, ModelTokenCount>();
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!isRecord(entry) || entry.source !== "MODEL") continue;
+    const tsMs = typeof entry.created_at === "string" ? Date.parse(entry.created_at) : Number.NaN;
+    if (!Number.isFinite(tsMs) || tsMs < dayStartMs || tsMs >= dayEndMs) continue;
+
+    const inp = nonNegativeInt(entry.input_tokens);
+    const cached = nonNegativeInt(entry.cache_read_tokens);
+    const out = nonNegativeInt(entry.output_tokens);
+    const total = inp + cached + out;
+    if (total === 0) continue;
+
+    inputTokens += inp;
+    cachedInputTokens += cached;
+    outputTokens += out;
+
+    const model =
+      typeof entry.model === "string" && entry.model.trim().length > 0
+        ? sanitizeTerminalText(entry.model, 48)
+        : "unknown";
+    const prev = byModelMap.get(model);
+    if (prev) {
+      prev.inputTokens += inp;
+      prev.cachedInputTokens += cached;
+      prev.outputTokens += out;
+      prev.totalTokens += total;
+    } else {
+      byModelMap.set(model, {
+        model,
+        inputTokens: inp,
+        cachedInputTokens: cached,
+        cacheWriteTokens: 0,
+        outputTokens: out,
+        totalTokens: total,
+      });
+    }
+  }
+
+  const byModel = [...byModelMap.values()].sort(
+    (a, b) => b.totalTokens - a.totalTokens || a.model.localeCompare(b.model),
+  );
+
+  return {
+    today: {
+      inputTokens,
+      cachedInputTokens,
+      cacheWriteTokens: 0,
+      outputTokens,
+      totalTokens: inputTokens + cachedInputTokens + outputTokens,
+    },
+    byModel,
+    scannedFiles: 0,
+  };
+}
+
+export async function collectAgyLocal(deps: {
+  fs: FileSystem;
+  agyDataDir: string;
+  now: () => number;
+  dayBounds: (nowMs: number) => DayBounds;
+}): Promise<LocalTokenUsage | null> {
+  try {
+    const brainDir = join(deps.agyDataDir, "brain");
+    const files = (await deps.fs.listFiles(brainDir, "transcript.jsonl")).filter(
+      f => basename(f.path) === "transcript.jsonl",
+    );
+    if (files.length === 0) {
+      return null;
+    }
+    const { startMs, endMs } = deps.dayBounds(deps.now());
+    const todayFiles = files.filter(f => f.mtimeMs >= startMs);
+    if (todayFiles.length === 0) {
+      return {
+        today: {
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          cacheWriteTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+        },
+        byModel: [],
+        scannedFiles: 0,
+      };
+    }
+
+    let inputTokens = 0;
+    let cachedInputTokens = 0;
+    let outputTokens = 0;
+    const byModelMap = new Map<string, ModelTokenCount>();
+    let scannedFiles = 0;
+
+    for (const file of todayFiles) {
+      const text = await deps.fs.readText(file.path);
+      if (text === null) continue;
+      scannedFiles++;
+      const parsed = parseAgyTranscriptLines(text.split("\n"), startMs, endMs);
+      inputTokens += parsed.today.inputTokens;
+      cachedInputTokens += parsed.today.cachedInputTokens;
+      outputTokens += parsed.today.outputTokens;
+      for (const m of parsed.byModel) {
+        const prev = byModelMap.get(m.model);
+        if (prev) {
+          prev.inputTokens += m.inputTokens;
+          prev.cachedInputTokens += m.cachedInputTokens;
+          prev.outputTokens += m.outputTokens;
+          prev.totalTokens += m.totalTokens;
+        } else {
+          byModelMap.set(m.model, { ...m });
+        }
+      }
+    }
+
+    const byModel = [...byModelMap.values()].sort(
+      (a, b) => b.totalTokens - a.totalTokens || a.model.localeCompare(b.model),
+    );
+    return {
+      today: {
+        inputTokens,
+        cachedInputTokens,
+        cacheWriteTokens: 0,
+        outputTokens,
+        totalTokens: inputTokens + cachedInputTokens + outputTokens,
+      },
+      byModel,
+      scannedFiles,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function collectAgy(
   harness: HarnessConfig,
-  deps: { runner: ProcessRunner; now: () => number },
+  deps: {
+    runner: ProcessRunner;
+    now: () => number;
+    fs?: FileSystem;
+    agyDataDir?: string;
+    dayBounds?: (nowMs: number) => DayBounds;
+  },
 ): Promise<HarnessSnapshot> {
   const attemptAt = deps.now();
+  const localPromise =
+    deps.fs && deps.agyDataDir && deps.dayBounds
+      ? collectAgyLocal({
+          fs: deps.fs,
+          agyDataDir: deps.agyDataDir,
+          now: deps.now,
+          dayBounds: deps.dayBounds,
+        })
+      : Promise.resolve(null);
+
   try {
-    const result = await deps.runner.run({
-      argv: [harness.command, "usage", "--json"],
-      timeoutMs: AGY_TIMEOUT_MS,
-    });
+    const [result, localTokens] = await Promise.all([
+      deps.runner.run({
+        argv: [harness.command, "usage", "--json"],
+        timeoutMs: AGY_TIMEOUT_MS,
+      }),
+      localPromise,
+    ]);
     if (result.timedOut) {
       return {
         name: harness.name,
@@ -144,7 +318,7 @@ export async function collectAgy(
         plan: null,
         credits: null,
         buckets: [],
-        localTokens: null,
+        localTokens,
         lastSuccessAtMs: null,
         lastAttemptAtMs: attemptAt,
         error: `agy usage timed out after ${Math.round(AGY_TIMEOUT_MS / 1000)}s`,
@@ -162,7 +336,7 @@ export async function collectAgy(
         plan: null,
         credits: null,
         buckets: [],
-        localTokens: null,
+        localTokens,
         lastSuccessAtMs: null,
         lastAttemptAtMs: attemptAt,
         error: detail ? `agy usage failed: ${detail}` : `agy usage exited with code ${result.exitCode ?? "?"}`,
@@ -181,13 +355,14 @@ export async function collectAgy(
       plan: null,
       credits: null,
       buckets,
-      localTokens: null,
+      localTokens,
       lastSuccessAtMs: finishedAt,
       lastAttemptAtMs: finishedAt,
       error: null,
       refreshing: false,
     };
   } catch (error) {
+    const localTokens = await localPromise.catch(() => null);
     const detail = sanitizeTerminalText(error instanceof Error ? error.message : String(error), 160);
     return {
       name: harness.name,
@@ -198,7 +373,7 @@ export async function collectAgy(
       plan: null,
       credits: null,
       buckets: [],
-      localTokens: null,
+      localTokens,
       lastSuccessAtMs: null,
       lastAttemptAtMs: attemptAt,
       error: detail || "agy usage failed",
