@@ -1,0 +1,320 @@
+import { describe, expect, test } from "bun:test";
+import type { HarnessConfig } from "../dot_config/agent-launcher/select";
+import {
+  DEFAULT_INTERVAL_SECONDS,
+  LOCAL_REFRESH_SECONDS,
+  createInitialState,
+  formatAge,
+  formatCountdown,
+  formatTokenCount,
+  mergeHarnessUpdate,
+  parseArgs,
+  remainingFromFraction,
+  remainingFromUsedPercent,
+  renderProgressBar,
+  sanitizeTerminalText,
+  updateDashboard,
+  type HarnessSnapshot,
+  type LocalTokenUsage,
+  type QuotaBucket,
+} from "../dot_config/tokens/model";
+
+const sampleHarnesses: HarnessConfig[] = [
+  {
+    name: "agy",
+    command: "agy",
+    modelFlag: "--model",
+    models: [{ name: "gemini-4-neon-high" }],
+  },
+  {
+    name: "claude",
+    command: "claude",
+    modelFlag: "--model",
+    effortFlag: "--effort",
+    models: [{ name: "opus", effort: "high" }],
+  },
+  {
+    name: "codex",
+    command: "codex",
+    modelFlag: "--model",
+    effortFlag: "--profile",
+    models: [{ name: "gpt-6.3-astra", effort: "high" }],
+  },
+];
+
+const sampleBucket: QuotaBucket = {
+  id: "5h",
+  group: "default",
+  label: "5h",
+  window: "5h",
+  remainingPercent: 78,
+  resetAt: "2026-12-30T03:50:00Z",
+  primary: true,
+};
+
+const sampleLocalTokens: LocalTokenUsage = {
+  today: {
+    inputTokens: 1_200,
+    cachedInputTokens: 45_000,
+    cacheWriteTokens: 800,
+    outputTokens: 3_000,
+    totalTokens: 50_000,
+  },
+  byModel: [
+    {
+      model: "opus",
+      inputTokens: 1_200,
+      cachedInputTokens: 45_000,
+      cacheWriteTokens: 800,
+      outputTokens: 3_000,
+      totalTokens: 50_000,
+    },
+  ],
+  scannedFiles: 2,
+};
+
+describe("tokens model", () => {
+  test("parseArgs_defaults_to_60s_interval_without_help", () => {
+    expect(DEFAULT_INTERVAL_SECONDS).toBe(60);
+    expect(LOCAL_REFRESH_SECONDS).toBe(5);
+    expect(parseArgs([])).toEqual({ help: false, intervalSeconds: 60 });
+  });
+
+  test("parseArgs_accepts_interval_and_help_and_rejects_invalid_values", () => {
+    expect(parseArgs(["--interval", "30"])).toEqual({ help: false, intervalSeconds: 30 });
+    expect(parseArgs(["--interval=15"])).toEqual({ help: false, intervalSeconds: 15 });
+    expect(parseArgs(["--help"])).toEqual({ help: true, intervalSeconds: 60 });
+    expect(parseArgs(["-h"])).toEqual({ help: true, intervalSeconds: 60 });
+    expect(() => parseArgs(["--interval"])).toThrow();
+    expect(() => parseArgs(["--interval", "0"])).toThrow();
+    expect(() => parseArgs(["--interval", "-5"])).toThrow();
+    expect(() => parseArgs(["--interval", "abc"])).toThrow();
+    expect(() => parseArgs(["--interval", "1.5"])).toThrow();
+    expect(() => parseArgs(["--unknown"])).toThrow();
+    expect(() => parseArgs(["positional"])).toThrow();
+  });
+
+  test("sanitizeTerminalText_strips_ansi_csi_osc_and_control_chars_and_truncates", () => {
+    expect(sanitizeTerminalText("\r⠋ \x1b[31merror\x1b[0m\x1b]0;title\x07\nnext")).toBe(
+      "⠋ error next",
+    );
+    expect(sanitizeTerminalText("hello\x1b]52;c;abc\x1b\\world\x00\x07!")).toBe("helloworld!");
+    expect(sanitizeTerminalText("a".repeat(200), 20)).toBe(`${"a".repeat(19)}…`);
+    expect(sanitizeTerminalText("short", 10)).toBe("short");
+  });
+
+  test("percentage_helpers_clamp_finite_values_and_reject_non_finite", () => {
+    expect(remainingFromUsedPercent(59)).toBe(41);
+    expect(remainingFromUsedPercent(105)).toBe(0);
+    expect(remainingFromUsedPercent(-4)).toBe(100);
+    expect(() => remainingFromUsedPercent(Number.NaN)).toThrow();
+    expect(() => remainingFromUsedPercent(Number.POSITIVE_INFINITY)).toThrow();
+
+    expect(remainingFromFraction(0.774)).toBe(77);
+    expect(remainingFromFraction(0.8209)).toBe(82);
+    expect(remainingFromFraction(-0.1)).toBe(0);
+    expect(remainingFromFraction(1.2)).toBe(100);
+    expect(() => remainingFromFraction(Number.POSITIVE_INFINITY)).toThrow();
+    expect(() => remainingFromFraction(Number.NaN)).toThrow();
+  });
+
+  test("formatTokenCount_formats_units_compactly", () => {
+    expect(formatTokenCount(0)).toBe("0");
+    expect(formatTokenCount(950)).toBe("950");
+    expect(formatTokenCount(12_400)).toBe("12.4k");
+    expect(formatTokenCount(16_882_837)).toBe("16.9M");
+    expect(formatTokenCount(1_250_000_000)).toBe("1.3B");
+  });
+
+  test("formatCountdown_handles_future_elapsed_and_invalid_timestamps", () => {
+    const now = Date.parse("2026-12-30T03:00:00Z");
+    expect(formatCountdown("2026-12-30T03:23:00Z", now)).toBe("23m");
+    expect(formatCountdown("2026-12-30T05:15:00Z", now)).toBe("2h 15m");
+    expect(formatCountdown("2027-01-02T21:00:00Z", now)).toBe("3d 18h");
+    expect(formatCountdown("2026-12-30T02:59:00Z", now)).toBe("now");
+    expect(formatCountdown("2026-12-30T03:00:00Z", now)).toBe("now");
+    expect(formatCountdown(null, now)).toBe("—");
+    expect(formatCountdown("not-a-date", now)).toBe("—");
+  });
+
+  test("formatAge_formats_elapsed_time_compactly", () => {
+    const now = 100_000;
+    expect(formatAge(null, now)).toBe("—");
+    expect(formatAge(98_000, now)).toBe("just now");
+    expect(formatAge(58_000, now)).toBe("42s");
+    expect(formatAge(100_000 - 180_000, now)).toBe("3m");
+    expect(formatAge(100_000 - 7_200_000, now)).toBe("2h");
+  });
+
+  test("renderProgressBar_scales_and_clamps_to_width", () => {
+    expect(renderProgressBar(50, 10)).toBe("█████░░░░░");
+    expect(renderProgressBar(0, 4)).toBe("░░░░");
+    expect(renderProgressBar(100, 4)).toBe("████");
+    expect(renderProgressBar(150, 4)).toBe("████");
+    expect(renderProgressBar(-10, 4)).toBe("░░░░");
+    expect(renderProgressBar(50, 0)).toBe("");
+  });
+
+  test("mergeHarnessUpdate_preserves_last_good_data_as_stale_on_error", () => {
+    const prev: HarnessSnapshot = {
+      name: "claude",
+      command: "claude",
+      models: [{ name: "opus", effort: "high" }],
+      status: "live",
+      source: "live",
+      plan: "max",
+      credits: null,
+      buckets: [sampleBucket],
+      localTokens: sampleLocalTokens,
+      lastSuccessAtMs: 1_000,
+      lastAttemptAtMs: 1_000,
+      error: null,
+      refreshing: true,
+    };
+
+    const next: HarnessSnapshot = {
+      name: "claude",
+      command: "claude",
+      models: [{ name: "opus", effort: "high" }],
+      status: "error",
+      source: "none",
+      plan: null,
+      credits: null,
+      buckets: [],
+      localTokens: null,
+      lastSuccessAtMs: null,
+      lastAttemptAtMs: 2_000,
+      error: "HTTP 429\x1b[31m rate limited\x1b[0m",
+      refreshing: false,
+    };
+
+    const merged = mergeHarnessUpdate(prev, next);
+    expect(merged.status).toBe("stale");
+    expect(merged.buckets).toEqual([sampleBucket]);
+    expect(merged.localTokens).toEqual(sampleLocalTokens);
+    expect(merged.plan).toBe("max");
+    expect(merged.lastSuccessAtMs).toBe(1_000);
+    expect(merged.lastAttemptAtMs).toBe(2_000);
+    expect(merged.error).toBe("HTTP 429 rate limited");
+    expect(merged.refreshing).toBe(false);
+  });
+
+  test("mergeHarnessUpdate_stays_error_when_no_prior_success", () => {
+    const prev: HarnessSnapshot = {
+      name: "claude",
+      command: "claude",
+      models: [{ name: "opus", effort: "high" }],
+      status: "loading",
+      source: "none",
+      plan: null,
+      credits: null,
+      buckets: [],
+      localTokens: null,
+      lastSuccessAtMs: null,
+      lastAttemptAtMs: 500,
+      error: null,
+      refreshing: true,
+    };
+
+    const next: HarnessSnapshot = {
+      ...prev,
+      status: "error",
+      lastAttemptAtMs: 1_500,
+      error: "credentials missing",
+      refreshing: false,
+    };
+
+    const merged = mergeHarnessUpdate(prev, next);
+    expect(merged.status).toBe("error");
+    expect(merged.lastSuccessAtMs).toBeNull();
+    expect(merged.error).toBe("credentials missing");
+  });
+
+  test("updateDashboard_handles_selection_clamping_expand_toggle_and_configReload", () => {
+    const initial = createInitialState(sampleHarnesses, new Set(["agy", "claude"]), 1_000);
+    expect(initial.harnesses.map(h => [h.name, h.status])).toEqual([
+      ["agy", "loading"],
+      ["claude", "loading"],
+      ["codex", "missing"],
+    ]);
+    expect(initial.selectedIndex).toBe(0);
+
+    let state = updateDashboard(initial, { type: "move", delta: -5 });
+    expect(state.selectedIndex).toBe(0);
+    state = updateDashboard(state, { type: "move", delta: 10 });
+    expect(state.selectedIndex).toBe(2);
+    state = updateDashboard(state, { type: "move", delta: -1 });
+    expect(state.selectedIndex).toBe(1);
+
+    state = updateDashboard(state, { type: "toggleExpand" });
+    expect(state.expanded.claude).toBe(true);
+    state = updateDashboard(state, { type: "toggleExpand" });
+    expect(state.expanded.claude).toBe(false);
+
+    // Record live data for claude and a configWarning before reloading
+    state = updateDashboard(state, {
+      type: "refreshResult",
+      snapshot: {
+        name: "claude",
+        command: "claude",
+        models: [{ name: "opus", effort: "high" }],
+        status: "live",
+        source: "live",
+        plan: "max",
+        credits: null,
+        buckets: [sampleBucket],
+        localTokens: sampleLocalTokens,
+        lastSuccessAtMs: 2_000,
+        lastAttemptAtMs: 2_000,
+        error: null,
+        refreshing: false,
+      },
+    });
+    state = updateDashboard(state, { type: "configWarning", message: "old warning" });
+    expect(state.configWarning).toBe("old warning");
+
+    const nextHarnesses: HarnessConfig[] = [
+      {
+        name: "claude",
+        command: "claude",
+        modelFlag: "--model",
+        models: [{ name: "sonnet" }],
+      },
+      {
+        name: "pi",
+        command: "pi",
+        modelFlag: "--model",
+        models: [{ name: "gemini" }],
+      },
+    ];
+    state = updateDashboard(state, {
+      type: "configReload",
+      harnesses: nextHarnesses,
+      available: new Set(["claude"]),
+      nowMs: 3_000,
+    });
+
+    expect(state.configWarning).toBeNull();
+    expect(state.harnesses.map(h => h.name)).toEqual(["claude", "pi"]);
+    expect(state.harnesses[0]?.status).toBe("live");
+    expect(state.harnesses[0]?.models).toEqual([{ name: "sonnet" }]);
+    expect(state.harnesses[0]?.buckets).toEqual([sampleBucket]);
+    expect(state.harnesses[1]?.status).toBe("missing");
+    expect(state.selectedIndex).toBe(1);
+  });
+
+  test("updateDashboard_configWarning_preserves_existing_harnesses_and_selection", () => {
+    const initial = createInitialState(sampleHarnesses, new Set(["agy", "claude", "codex"]), 1_000);
+    const moved = updateDashboard(initial, { type: "move", delta: 1 });
+    const expanded = updateDashboard(moved, { type: "toggleExpand" });
+    const warned = updateDashboard(expanded, {
+      type: "configWarning",
+      message: "Invalid TOML\x1b[31m at line 4\x1b[0m",
+    });
+
+    expect(warned.harnesses).toEqual(expanded.harnesses);
+    expect(warned.selectedIndex).toBe(1);
+    expect(warned.expanded).toEqual({ claude: true });
+    expect(warned.configWarning).toBe("Invalid TOML at line 4");
+  });
+});

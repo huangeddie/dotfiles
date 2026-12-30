@@ -1,0 +1,440 @@
+import type { HarnessConfig, ModelConfig } from "../agent-launcher/select";
+
+export const DEFAULT_INTERVAL_SECONDS = 60;
+export const LOCAL_REFRESH_SECONDS = 5;
+
+export interface ParsedArgs {
+  help: boolean;
+  intervalSeconds: number;
+}
+
+export type QuotaWindow = "5h" | "weekly" | (string & {});
+
+export interface QuotaBucket {
+  id: string;
+  group: string;
+  label: string;
+  window: QuotaWindow;
+  remainingPercent: number;
+  resetAt: string | null;
+  primary?: boolean;
+}
+
+export interface TokenTotals {
+  inputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface ModelTokenCount extends TokenTotals {
+  model: string;
+}
+
+export interface LocalTokenUsage {
+  today: TokenTotals;
+  byModel: ModelTokenCount[];
+  scannedFiles: number;
+}
+
+export type HarnessStatus =
+  | "loading"
+  | "live"
+  | "cached"
+  | "stale"
+  | "error"
+  | "missing"
+  | "unsupported";
+
+export type SnapshotSource = "live" | "local-cache" | "none";
+
+export interface HarnessSnapshot {
+  name: string;
+  command: string;
+  models: ModelConfig[];
+  status: HarnessStatus;
+  source: SnapshotSource;
+  plan: string | null;
+  credits: string | null;
+  buckets: QuotaBucket[];
+  localTokens: LocalTokenUsage | null;
+  lastSuccessAtMs: number | null;
+  lastAttemptAtMs: number | null;
+  error: string | null;
+  refreshing: boolean;
+}
+
+export interface DashboardState {
+  harnesses: HarnessSnapshot[];
+  selectedIndex: number;
+  expanded: Record<string, boolean>;
+  nowMs: number;
+  configWarning: string | null;
+}
+
+export type DashboardAction =
+  | { type: "move"; delta: number }
+  | { type: "toggleExpand" }
+  | { type: "refreshStart"; harnessName?: string; nowMs: number }
+  | { type: "refreshResult"; snapshot: HarnessSnapshot }
+  | { type: "localTokensResult"; harnessName: string; localTokens: LocalTokenUsage | null; nowMs: number }
+  | { type: "tick"; nowMs: number }
+  | { type: "configReload"; harnesses: readonly HarnessConfig[]; available: ReadonlySet<string>; nowMs: number }
+  | { type: "configWarning"; message: string | null };
+
+function parsePositiveInteger(raw: string, flag: string): number {
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new Error(`${flag} requires a positive integer number of seconds (got "${raw}")`);
+  }
+  const value = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${flag} requires a positive integer number of seconds (got "${raw}")`);
+  }
+  return value;
+}
+
+export function parseArgs(argv: readonly string[]): ParsedArgs {
+  let help = false;
+  let intervalSeconds = DEFAULT_INTERVAL_SECONDS;
+  let endOfOptions = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (!endOfOptions) {
+      if (arg === "--") {
+        endOfOptions = true;
+        continue;
+      }
+      if (arg === "-h" || arg === "--help") {
+        help = true;
+        continue;
+      }
+      if (arg === "--interval") {
+        const next = argv[i + 1];
+        if (next === undefined) {
+          throw new Error("--interval requires a value");
+        }
+        intervalSeconds = parsePositiveInteger(next, "--interval");
+        i++;
+        continue;
+      }
+      if (arg.startsWith("--interval=")) {
+        intervalSeconds = parsePositiveInteger(arg.slice("--interval=".length), "--interval");
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        throw new Error(`unknown option: ${arg}`);
+      }
+    }
+    throw new Error(`unexpected argument: ${arg}`);
+  }
+
+  return { help, intervalSeconds };
+}
+
+const ANSI_OSC_PATTERN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const ANSI_CSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const ANSI_OTHER_ESC_PATTERN = /\x1b[@-Z\\-_]/g;
+
+export function sanitizeTerminalText(text: string, maxLength?: number): string {
+  const withoutAnsi = text
+    .replace(ANSI_OSC_PATTERN, "")
+    .replace(ANSI_CSI_PATTERN, "")
+    .replace(ANSI_OTHER_ESC_PATTERN, "");
+
+  let cleaned = "";
+  for (let i = 0; i < withoutAnsi.length; i++) {
+    const code = withoutAnsi.charCodeAt(i);
+    if (code === 0x0a || code === 0x0d || code === 0x09) {
+      cleaned += " ";
+    } else if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      continue;
+    } else {
+      cleaned += withoutAnsi[i]!;
+    }
+  }
+
+  const collapsed = cleaned.replace(/\s+/g, " ").trim();
+  if (maxLength !== undefined && maxLength > 0 && collapsed.length > maxLength) {
+    if (maxLength === 1) {
+      return "…";
+    }
+    return `${collapsed.slice(0, maxLength - 1)}…`;
+  }
+  return collapsed;
+}
+
+function clampPercent(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+export function remainingFromUsedPercent(usedPercent: number): number {
+  if (!Number.isFinite(usedPercent)) {
+    throw new Error(`usedPercent must be finite (got ${usedPercent})`);
+  }
+  return clampPercent(100 - usedPercent);
+}
+
+export function remainingFromFraction(fraction: number): number {
+  if (!Number.isFinite(fraction)) {
+    throw new Error(`fraction must be finite (got ${fraction})`);
+  }
+  return clampPercent(fraction * 100);
+}
+
+export function formatTokenCount(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) {
+    return "0";
+  }
+  if (count < 1_000) {
+    return String(Math.round(count));
+  }
+  const units: Array<[number, string]> = [
+    [1_000_000_000, "B"],
+    [1_000_000, "M"],
+    [1_000, "k"],
+  ];
+  for (const [threshold, suffix] of units) {
+    if (count >= threshold) {
+      const scaled = count / threshold;
+      const formatted = scaled >= 100 ? Math.round(scaled).toString() : scaled.toFixed(1).replace(/\.0$/, "");
+      return `${formatted}${suffix}`;
+    }
+  }
+  return String(Math.round(count));
+}
+
+export function formatCountdown(resetAtIso: string | null, nowMs: number): string {
+  if (resetAtIso === null) {
+    return "—";
+  }
+  const targetMs = Date.parse(resetAtIso);
+  if (!Number.isFinite(targetMs)) {
+    return "—";
+  }
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) {
+    return "now";
+  }
+  const totalMinutes = Math.ceil(diffMs / 60_000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) {
+    return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  }
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return `${minutes}m`;
+}
+
+export function formatAge(timestampMs: number | null, nowMs: number): string {
+  if (timestampMs === null || !Number.isFinite(timestampMs)) {
+    return "—";
+  }
+  const diffSeconds = Math.max(0, Math.floor((nowMs - timestampMs) / 1_000));
+  if (diffSeconds < 5) {
+    return "just now";
+  }
+  if (diffSeconds < 60) {
+    return `${diffSeconds}s`;
+  }
+  const minutes = Math.floor(diffSeconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h`;
+}
+
+export function renderProgressBar(remainingPercent: number, width: number): string {
+  const safeWidth = Math.max(0, Math.floor(width));
+  if (safeWidth === 0) {
+    return "";
+  }
+  const clamped = Number.isFinite(remainingPercent)
+    ? Math.max(0, Math.min(100, remainingPercent))
+    : 0;
+  const filled = Math.round((clamped / 100) * safeWidth);
+  return `${"█".repeat(filled)}${"░".repeat(safeWidth - filled)}`;
+}
+
+function makeInitialSnapshot(
+  harness: HarnessConfig,
+  available: ReadonlySet<string>,
+  nowMs: number,
+): HarnessSnapshot {
+  const isAvailable = available.has(harness.name);
+  return {
+    name: harness.name,
+    command: harness.command,
+    models: harness.models.map(m => ({ ...m })),
+    status: isAvailable ? "loading" : "missing",
+    source: "none",
+    plan: null,
+    credits: null,
+    buckets: [],
+    localTokens: null,
+    lastSuccessAtMs: null,
+    lastAttemptAtMs: isAvailable ? nowMs : null,
+    error: isAvailable ? null : `${sanitizeTerminalText(harness.command)} not found on PATH`,
+    refreshing: isAvailable,
+  };
+}
+
+export function createInitialState(
+  harnesses: readonly HarnessConfig[],
+  available: ReadonlySet<string>,
+  nowMs: number,
+): DashboardState {
+  return {
+    harnesses: harnesses.map(h => makeInitialSnapshot(h, available, nowMs)),
+    selectedIndex: 0,
+    expanded: {},
+    nowMs,
+    configWarning: null,
+  };
+}
+
+export function mergeHarnessUpdate(prev: HarnessSnapshot, next: HarnessSnapshot): HarnessSnapshot {
+  const sanitizedError = next.error === null ? null : sanitizeTerminalText(next.error, 200);
+  const hadPriorSuccess = prev.lastSuccessAtMs !== null && prev.buckets.length > 0;
+
+  if (next.status === "error" && hadPriorSuccess) {
+    return {
+      ...prev,
+      command: next.command,
+      models: next.models.map(m => ({ ...m })),
+      status: "stale",
+      localTokens: next.localTokens ?? prev.localTokens,
+      lastAttemptAtMs: next.lastAttemptAtMs,
+      error: sanitizedError,
+      refreshing: false,
+    };
+  }
+
+  return {
+    ...next,
+    models: next.models.map(m => ({ ...m })),
+    buckets: next.buckets.map(b => ({ ...b })),
+    localTokens: next.localTokens ?? prev.localTokens,
+    plan: next.plan ?? (next.status === "cached" ? prev.plan : next.plan),
+    credits: next.credits ?? (next.status === "cached" ? prev.credits : next.credits),
+    error: sanitizedError,
+    refreshing: false,
+  };
+}
+
+function clampIndex(index: number, length: number): number {
+  if (length <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(length - 1, index));
+}
+
+export function updateDashboard(state: DashboardState, action: DashboardAction): DashboardState {
+  switch (action.type) {
+    case "move":
+      return {
+        ...state,
+        selectedIndex: clampIndex(state.selectedIndex + action.delta, state.harnesses.length),
+      };
+
+    case "toggleExpand": {
+      const selected = state.harnesses[state.selectedIndex];
+      if (!selected) {
+        return state;
+      }
+      const nextExpanded = { ...state.expanded, [selected.name]: !state.expanded[selected.name] };
+      return { ...state, expanded: nextExpanded };
+    }
+
+    case "refreshStart":
+      return {
+        ...state,
+        nowMs: action.nowMs,
+        harnesses: state.harnesses.map(h => {
+          if (action.harnessName !== undefined && h.name !== action.harnessName) {
+            return h;
+          }
+          if (h.status === "missing" || h.status === "unsupported") {
+            return h;
+          }
+          return { ...h, refreshing: true, lastAttemptAtMs: action.nowMs };
+        }),
+      };
+
+    case "refreshResult":
+      return {
+        ...state,
+        harnesses: state.harnesses.map(h =>
+          h.name === action.snapshot.name ? mergeHarnessUpdate(h, action.snapshot) : h,
+        ),
+      };
+
+    case "localTokensResult":
+      return {
+        ...state,
+        nowMs: action.nowMs,
+        harnesses: state.harnesses.map(h =>
+          h.name === action.harnessName && action.localTokens !== null
+            ? { ...h, localTokens: action.localTokens }
+            : h,
+        ),
+      };
+
+    case "tick":
+      return { ...state, nowMs: action.nowMs };
+
+    case "configReload": {
+      const prevByName = new Map(state.harnesses.map(h => [h.name, h]));
+      const nextHarnesses = action.harnesses.map(cfg => {
+        const existing = prevByName.get(cfg.name);
+        const isAvailable = action.available.has(cfg.name);
+        if (!existing) {
+          return makeInitialSnapshot(cfg, action.available, action.nowMs);
+        }
+        if (!isAvailable) {
+          return {
+            ...existing,
+            command: cfg.command,
+            models: cfg.models.map(m => ({ ...m })),
+            status: "missing" as const,
+            refreshing: false,
+            error: `${sanitizeTerminalText(cfg.command)} not found on PATH`,
+          };
+        }
+        return {
+          ...existing,
+          command: cfg.command,
+          models: cfg.models.map(m => ({ ...m })),
+          status: existing.status === "missing" ? ("loading" as const) : existing.status,
+          error: existing.status === "missing" ? null : existing.error,
+        };
+      });
+      const validNames = new Set(nextHarnesses.map(h => h.name));
+      const nextExpanded: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(state.expanded)) {
+        if (validNames.has(key)) {
+          nextExpanded[key] = value;
+        }
+      }
+      return {
+        ...state,
+        nowMs: action.nowMs,
+        harnesses: nextHarnesses,
+        selectedIndex: clampIndex(state.selectedIndex, nextHarnesses.length),
+        expanded: nextExpanded,
+        configWarning: null,
+      };
+    }
+
+    case "configWarning":
+      return {
+        ...state,
+        configWarning: action.message === null ? null : sanitizeTerminalText(action.message, 160),
+      };
+  }
+}
