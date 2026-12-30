@@ -80,14 +80,33 @@ const sampleLocalTokens: LocalTokenUsage = {
 
 describe("tokens model", () => {
   test("parseArgs_defaults_to_five_minute_interval_without_help", () => {
-    expect(parseArgs([])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 });
+    expect(parseArgs([])).toEqual({
+      help: false,
+      record: false,
+      backfill: false,
+      sync: false,
+      exportHistory: false,
+      intervalSeconds: 300,
+      harness: null,
+      ifOlderThanSeconds: null,
+    });
   });
 
   test("parseArgs_accepts_interval_and_help_and_rejects_invalid_values", () => {
-    expect(parseArgs(["--interval", "30"])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 30 });
-    expect(parseArgs(["--interval=15"])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 15 });
-    expect(parseArgs(["--help"])).toEqual({ help: true, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 });
-    expect(parseArgs(["-h"])).toEqual({ help: true, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 });
+    const defaults = {
+      help: false,
+      record: false,
+      backfill: false,
+      sync: false,
+      exportHistory: false,
+      intervalSeconds: 300,
+      harness: null,
+      ifOlderThanSeconds: null,
+    };
+    expect(parseArgs(["--interval", "30"])).toEqual({ ...defaults, intervalSeconds: 30 });
+    expect(parseArgs(["--interval=15"])).toEqual({ ...defaults, intervalSeconds: 15 });
+    expect(parseArgs(["--help"])).toEqual({ ...defaults, help: true });
+    expect(parseArgs(["-h"])).toEqual({ ...defaults, help: true });
     expect(() => parseArgs(["--interval"])).toThrow();
     expect(() => parseArgs(["--interval", "0"])).toThrow();
     expect(() => parseArgs(["--interval", "-5"])).toThrow();
@@ -98,20 +117,47 @@ describe("tokens model", () => {
   });
 
   test("parseArgs_supports_record_and_rejects_record_with_interval", () => {
-    expect(parseArgs(["--record"])).toEqual({ help: false, record: true, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 });
+    expect(parseArgs(["--record"])).toEqual({
+      help: false,
+      record: true,
+      backfill: false,
+      sync: false,
+      exportHistory: false,
+      intervalSeconds: 300,
+      harness: null,
+      ifOlderThanSeconds: null,
+    });
     expect(() => parseArgs(["--record", "--interval", "30"])).toThrow();
     expect(() => parseArgs(["--interval", "30", "--record"])).toThrow();
   });
 
   test("parseArgs_supports_backfill_and_rejects_conflicts_with_record_or_interval", () => {
-    expect(parseArgs(["--backfill"])).toEqual({ help: false, record: false, backfill: true, sync: false, exportHistory: false, intervalSeconds: 300 });
+    expect(parseArgs(["--backfill"])).toEqual({
+      help: false,
+      record: false,
+      backfill: true,
+      sync: false,
+      exportHistory: false,
+      intervalSeconds: 300,
+      harness: null,
+      ifOlderThanSeconds: null,
+    });
     expect(() => parseArgs(["--backfill", "--record"])).toThrow();
     expect(() => parseArgs(["--backfill", "--interval", "30"])).toThrow();
     expect(() => parseArgs(["--interval", "30", "--backfill"])).toThrow();
   });
 
   test("parseArgs_supports_sync_and_export_and_rejects_conflicts", () => {
-    const none = { help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 };
+    const none = {
+      help: false,
+      record: false,
+      backfill: false,
+      sync: false,
+      exportHistory: false,
+      intervalSeconds: 300,
+      harness: null,
+      ifOlderThanSeconds: null,
+    };
     expect(parseArgs(["--sync"])).toEqual({ ...none, sync: true });
     expect(parseArgs(["--export"])).toEqual({ ...none, exportHistory: true });
 
@@ -122,6 +168,45 @@ describe("tokens model", () => {
         expect(() => parseArgs([mode, other])).toThrow("cannot be combined");
       }
     }
+  });
+
+  test("parseArgs_supports_harness_and_if_older_than_only_with_record", () => {
+    const base = {
+      help: false,
+      record: true,
+      backfill: false,
+      sync: false,
+      exportHistory: false,
+      intervalSeconds: 300,
+      harness: null,
+      ifOlderThanSeconds: null,
+    };
+    expect(parseArgs(["--record", "--harness", "claude"])).toEqual({ ...base, harness: "claude" });
+    expect(parseArgs(["--record", "--harness=agy", "--if-older-than=900"])).toEqual({
+      ...base,
+      harness: "agy",
+      ifOlderThanSeconds: 900,
+    });
+    expect(parseArgs(["--if-older-than", "60", "--record"])).toEqual({
+      ...base,
+      ifOlderThanSeconds: 60,
+    });
+
+    // Help wins even if other flags are present.
+    expect(parseArgs(["--help", "--harness", "claude"]).help).toBe(true);
+
+    // Validation errors: missing/blank/non-positive values or missing --record.
+    expect(() => parseArgs(["--harness", "claude"])).toThrow("--harness requires --record");
+    expect(() => parseArgs(["--if-older-than", "900"])).toThrow("--if-older-than requires --record");
+    expect(() => parseArgs(["--sync", "--harness", "claude"])).toThrow("--harness requires --record");
+    expect(() => parseArgs(["--backfill", "--if-older-than", "60"])).toThrow("--if-older-than requires --record");
+    expect(() => parseArgs(["--record", "--harness"])).toThrow("--harness requires a value");
+    expect(() => parseArgs(["--record", "--harness="])).toThrow("--harness requires a non-empty");
+    expect(() => parseArgs(["--record", "--harness", "  "])).toThrow("--harness requires a non-empty");
+    expect(() => parseArgs(["--record", "--if-older-than"])).toThrow("--if-older-than requires a value");
+    expect(() => parseArgs(["--record", "--if-older-than", "0"])).toThrow("--if-older-than");
+    expect(() => parseArgs(["--record", "--if-older-than", "-5"])).toThrow("--if-older-than");
+    expect(() => parseArgs(["--record", "--if-older-than=abc"])).toThrow("--if-older-than");
   });
 
   test("formatPaceCompact_and_formatPaceDetail_render_under_over_neutral_and_cold_start", () => {

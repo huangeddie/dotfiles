@@ -12,6 +12,8 @@ export interface ParsedArgs {
   sync: boolean;
   exportHistory: boolean;
   intervalSeconds: number;
+  harness: string | null;
+  ifOlderThanSeconds: number | null;
 }
 
 export type QuotaWindow = "5h" | "weekly" | (string & {});
@@ -112,11 +114,21 @@ function parsePositiveInteger(raw: string, flag: string): number {
   return value;
 }
 
+function parseNonEmptyName(raw: string, flag: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new Error(`${flag} requires a non-empty harness name`);
+  }
+  return trimmed;
+}
+
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   let help = false;
   const modes = new Set<string>();
   let intervalSet = false;
   let intervalSeconds = DEFAULT_INTERVAL_SECONDS;
+  let harness: string | null = null;
+  let ifOlderThanSeconds: number | null = null;
   let endOfOptions = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -149,6 +161,32 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
         intervalSet = true;
         continue;
       }
+      if (arg === "--harness") {
+        const next = argv[i + 1];
+        if (next === undefined) {
+          throw new Error("--harness requires a value");
+        }
+        harness = parseNonEmptyName(next, "--harness");
+        i++;
+        continue;
+      }
+      if (arg.startsWith("--harness=")) {
+        harness = parseNonEmptyName(arg.slice("--harness=".length), "--harness");
+        continue;
+      }
+      if (arg === "--if-older-than") {
+        const next = argv[i + 1];
+        if (next === undefined) {
+          throw new Error("--if-older-than requires a value");
+        }
+        ifOlderThanSeconds = parsePositiveInteger(next, "--if-older-than");
+        i++;
+        continue;
+      }
+      if (arg.startsWith("--if-older-than=")) {
+        ifOlderThanSeconds = parsePositiveInteger(arg.slice("--if-older-than=".length), "--if-older-than");
+        continue;
+      }
       if (arg.startsWith("-")) {
         throw new Error(`unknown option: ${arg}`);
       }
@@ -161,6 +199,12 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     if (mode !== undefined && conflict !== undefined) {
       throw new Error(`${mode} cannot be combined with ${conflict}`);
     }
+    if (harness !== null && !modes.has("--record")) {
+      throw new Error("--harness requires --record");
+    }
+    if (ifOlderThanSeconds !== null && !modes.has("--record")) {
+      throw new Error("--if-older-than requires --record");
+    }
   }
 
   return {
@@ -170,6 +214,8 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     sync: modes.has("--sync"),
     exportHistory: modes.has("--export"),
     intervalSeconds,
+    harness,
+    ifOlderThanSeconds,
   };
 }
 

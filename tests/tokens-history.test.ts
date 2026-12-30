@@ -11,6 +11,7 @@ import {
   computePaceComparison,
   computeWindowProgress,
   createSqliteHistoryStore,
+  isTrackableHarness,
   parseWindowDurationMs,
   resolveHistoryDbPath,
   runRecordBatch,
@@ -394,6 +395,8 @@ describe("tokens history", () => {
       importWindows() { return 0; },
       getHistoricalBinUsedPercents() { return []; },
       computePaces() { return {}; },
+      claimCheck() { return true; },
+      recordCheck() {},
       close() {},
     };
     const writeErrResult = await runRecordBatch([agyHarness], liveAgyCtx, throwingStore);
@@ -767,6 +770,232 @@ describe("tokens history", () => {
       expect(store.exportWindows()).toEqual([]);
     } finally {
       store.close();
+    }
+  });
+
+  test("sqliteHistoryStore_claimCheck_enforces_freshness_window_rate_limit_backoff_and_ignores_older_updates", () => {
+    const store = createSqliteHistoryStore(":memory:");
+    try {
+      expect(store.claimCheck("claude", 1_000, 900_000)).toBe(true);
+      expect(store.claimCheck("claude", 1_000 + 899_999, 900_000)).toBe(false);
+      expect(store.claimCheck("agy", 1_500, 900_000)).toBe(true);
+      expect(store.claimCheck("claude", 901_000, 900_000)).toBe(true);
+
+      // Rate-limit backoff longer than cooldown (30m backoff vs 15m cooldown)
+      const retryUntil = 901_000 + 1_800_000;
+      store.recordCheck("claude", 901_000, retryUntil);
+      // Out-of-order older update must not clobber newer checked_at_ms or active retry_at_ms
+      store.recordCheck("claude", 500_000, null);
+      expect(store.claimCheck("claude", 901_000 + 960_000, 900_000)).toBe(false);
+      // Once retry_at_ms passes, claim succeeds and clears backoff
+      expect(store.claimCheck("claude", retryUntil, 900_000)).toBe(true);
+      // Check timestamps are local state and must not leak into exportWindows()
+      expect(store.exportWindows()).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("sqliteHistoryStore_recordCheck_preserves_retry_when_omitted_and_clears_when_null_at_newer_time", () => {
+    const store = createSqliteHistoryStore(":memory:");
+    try {
+      const start = 901_000;
+      const retryUntil = start + 1_800_000; // 30m backoff
+      store.recordCheck("claude", start, retryUntil);
+
+      // Omitting retryAtMs (e.g. dashboard onStart) stamps checked_at_ms without wiping retry_at_ms
+      store.recordCheck("claude", start + 30_000);
+      expect(store.claimCheck("claude", start + 30_000 + 900_000, 900_000)).toBe(false);
+
+      // Passing retryAtMs = null at a newer timestamp clears the active backoff
+      store.recordCheck("claude", start + 60_000, null);
+      expect(store.claimCheck("claude", start + 60_000 + 900_000, 900_000)).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("isTrackableHarness_rejects_missing_and_unsupported_harnesses", () => {
+    const claude: HarnessConfig = { name: "claude", command: "claude", modelFlag: "--model", models: [{ name: "opus" }] };
+    const pi: HarnessConfig = { name: "pi", command: "pi", modelFlag: "--model", models: [{ name: "m" }] };
+    expect(isTrackableHarness(claude, () => "/usr/bin/claude")).toBe(true);
+    expect(isTrackableHarness(claude, () => null)).toBe(false);
+    expect(isTrackableHarness(pi, () => "/usr/bin/pi")).toBe(false);
+  });
+
+  test("runRecordBatch_with_ifOlderThanSeconds_skips_fresh_0_percent_and_rate_limited_harnesses_with_exit_0", async () => {
+    const agyHarness: HarnessConfig = {
+      name: "agy",
+      command: "agy",
+      modelFlag: "--model",
+      models: [{ name: "gemini-4-neon-high" }],
+    };
+    const claudeHarness: HarnessConfig = {
+      name: "claude",
+      command: "claude",
+      modelFlag: "--model",
+      models: [{ name: "opus" }],
+    };
+
+    const t0 = Date.parse("2026-12-30T02:30:00Z");
+    let nowMs = t0;
+    let agyRuns = 0;
+    let claudeHttpGets = 0;
+
+    const ctx: CollectorContext = {
+      runner: {
+        async run() {
+          agyRuns++;
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              status: "SUCCESS",
+              command: {
+                name: "usage",
+                data: {
+                  groups: [
+                    {
+                      name: "Gemini Models",
+                      buckets: [
+                        {
+                          id: "gemini-5h",
+                          name: "5h",
+                          window: "5h",
+                          remaining_fraction: 1.0,
+                          reset_time: "2026-12-30T05:00:00Z",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+            stderr: "",
+          };
+        },
+      },
+      http: {
+        async get() {
+          claudeHttpGets++;
+          return { status: 429, ok: false, body: "rate limited", retryAfter: "1800" };
+        },
+      },
+      claudeCredentials: {
+        async read() {
+          return { accessToken: "tok", expiresAtMs: t0 + 3_600_000, subscriptionType: "max" };
+        },
+      },
+      fs: {
+        async readText() { return null; },
+        async listFiles() { return []; },
+      },
+      which: cmd => `/usr/bin/${cmd}`,
+      claudeConfigDir: "/tmp/none",
+      codexHome: "/tmp/none",
+      now: () => nowMs,
+      dayBounds: () => ({ startMs: t0 - 3_600_000, endMs: t0 + 3_600_000 }),
+    };
+
+    const store = createSqliteHistoryStore(":memory:");
+    try {
+      // First check at 0% usage: polls once, skips quota_windows insert, stamps quota_checks
+      const first = await runRecordBatch([agyHarness], ctx, store, { ifOlderThanSeconds: 900 });
+      expect(first.exitCode).toBe(0);
+      expect(agyRuns).toBe(1);
+      expect(store.exportWindows()).toEqual([]);
+
+      // Second check 1m later with --if-older-than 900: skips without polling and exits 0
+      nowMs = t0 + 60_000;
+      const skipped = await runRecordBatch([agyHarness], ctx, store, { ifOlderThanSeconds: 900 });
+      expect(skipped.exitCode).toBe(0);
+      expect(agyRuns).toBe(1);
+      expect(skipped.lines).toEqual(["agy\tskipped\tchecked recently"]);
+
+      // Plain --record (no ifOlderThanSeconds) polls immediately and updates quota_checks
+      const forced = await runRecordBatch([agyHarness], ctx, store);
+      expect(forced.exitCode).toBe(0);
+      expect(agyRuns).toBe(2);
+
+      // Rate-limited Claude (HTTP 429, Retry-After: 1800s = 30m)
+      nowMs = t0 + 120_000;
+      const rateLimited = await runRecordBatch([claudeHarness], ctx, store, { ifOlderThanSeconds: 900 });
+      expect(rateLimited.exitCode).toBe(1);
+      expect(claudeHttpGets).toBe(1);
+
+      // 16m later (> 15m cooldown, < 30m Retry-After): must still skip with exit 0
+      nowMs = t0 + 120_000 + 960_000;
+      const stillBackedOff = await runRecordBatch([claudeHarness], ctx, store, { ifOlderThanSeconds: 900 });
+      expect(stillBackedOff.exitCode).toBe(0);
+      expect(claudeHttpGets).toBe(1);
+      expect(stillBackedOff.lines).toEqual(["claude\tskipped\tchecked recently"]);
+    } finally {
+      store.close();
+    }
+
+    // Read-only / throwing claimCheck surfaces writeErrors, exits 1, and does NOT poll
+    let polledOnError = false;
+    const throwingClaimStore: HistoryStore = {
+      recordLiveSnapshot() {},
+      recordWindowBins() { return 0; },
+      exportWindows() { return []; },
+      importWindows() { return 0; },
+      getHistoricalBinUsedPercents() { return []; },
+      computePaces() { return {}; },
+      claimCheck() { throw new Error("SQLITE_READONLY"); },
+      recordCheck() {},
+      close() {},
+    };
+    const errRes = await runRecordBatch(
+      [agyHarness],
+      {
+        ...ctx,
+        runner: {
+          async run() {
+            polledOnError = true;
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+        },
+      },
+      throwingClaimStore,
+      { ifOlderThanSeconds: 900 },
+    );
+    expect(errRes.exitCode).toBe(1);
+    expect(errRes.writeErrors.some(e => e.includes("SQLITE_READONLY"))).toBe(true);
+    expect(polledOnError).toBe(false);
+  });
+
+  test("sqliteHistoryStore_claimCheck_serializes_concurrent_processes_via_begin_immediate", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tokens-claim-"));
+    const dbPath = join(dir, "history.sqlite");
+    const store = createSqliteHistoryStore(dbPath);
+    try {
+      const t0 = Date.parse("2026-12-30T02:30:00Z");
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { Database } from "bun:sqlite";
+           const d = new Database(${JSON.stringify(dbPath)});
+           d.exec("PRAGMA busy_timeout = 3000;");
+           d.exec("BEGIN IMMEDIATE;");
+           d.query("INSERT INTO quota_checks (harness, checked_at_ms, retry_at_ms) VALUES (?1, ?2, NULL) ON CONFLICT(harness) DO UPDATE SET checked_at_ms = excluded.checked_at_ms, retry_at_ms = NULL").run("claude", ${t0});
+           console.log("LOCKED");
+           await Bun.sleep(150);
+           d.exec("COMMIT;");
+           d.close();`,
+        ],
+        { stdout: "pipe" },
+      );
+
+      const reader = child.stdout.getReader();
+      await reader.read();
+      reader.releaseLock();
+
+      expect(store.claimCheck("claude", t0 + 50, 900_000)).toBe(false);
+      expect(await child.exited).toBe(0);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

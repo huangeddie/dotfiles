@@ -30,10 +30,27 @@ create_fake_harness fake-agy
 create_fake_harness fake-claude
 create_fake_harness pi
 
+cat > "$tmp_dir/bin/tokens" <<'SH'
+#!/bin/sh
+if [ -n "${FAKE_TOKENS_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$FAKE_TOKENS_LOG"
+fi
+if [ -n "${FAKE_TOKENS_NOISE:-}" ]; then
+  printf 'tokens stdout noise\n'
+  printf 'tokens stderr noise\n' >&2
+fi
+if [ -n "${FAKE_TOKENS_SLEEP:-}" ]; then
+  sleep "$FAKE_TOKENS_SLEEP"
+fi
+exit "${FAKE_TOKENS_EXIT:-0}"
+SH
+chmod +x "$tmp_dir/bin/tokens"
+
 export PATH="$tmp_dir/bin:$PATH"
 export XDG_CONFIG_HOME="$repo_dir/dot_config"
 export AGENT_LAUNCHER_STATE_DIR="$tmp_dir/state"
-unset AGENT_LAUNCHER_CONFIG REX_BLOCK REX_SESSION PI_CLIPBOARD_OSC52 FAKE_HARNESS_EXIT FAKE_LOG
+unset AGENT_LAUNCHER_CONFIG REX_BLOCK REX_SESSION PI_CLIPBOARD_OSC52 FAKE_HARNESS_EXIT FAKE_LOG \
+  FAKE_TOKENS_LOG FAKE_TOKENS_NOISE FAKE_TOKENS_SLEEP FAKE_TOKENS_EXIT
 
 . "$repo_dir/dot_bash_aliases"
 if [ -n "${BASH_VERSION:-}" ]; then
@@ -330,6 +347,93 @@ test_unwritable_state_dir_warns_without_blocking_interactive_launch() (
   esac
 )
 
+test_launches_trigger_detached_quota_check_without_blocking_or_polluting_output() (
+  export AGENT_LAUNCHER_STATE_DIR="$tmp_dir/state-quota"
+  export FAKE_TOKENS_LOG="$tmp_dir/tokens-trigger.log"
+  : > "$FAKE_TOKENS_LOG"
+
+  wait_for_lines() {
+    local expected="$1"
+    local tries=0
+    while [ "$(wc -l < "$FAKE_TOKENS_LOG" | tr -d ' ')" -lt "$expected" ] && [ "$tries" -lt 40 ]; do
+      sleep 0.05
+      tries=$((tries + 1))
+    done
+    [ "$(wc -l < "$FAKE_TOKENS_LOG" | tr -d ' ')" -eq "$expected" ] ||
+      fail "expected $expected tokens invocations, got $(wc -l < "$FAKE_TOKENS_LOG" | tr -d ' '): $(cat "$FAKE_TOKENS_LOG")"
+  }
+
+  # 1. Interactive launch passes logical harness name (agy, not fake-agy).
+  (
+    cd "$tmp_dir/work/alpha"
+    export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/agy.toml"
+    a >/dev/null 2>/dev/null
+  )
+  wait_for_lines 1
+  [ "$(sed -n '1p' "$FAKE_TOKENS_LOG")" = "--record --harness agy --if-older-than 900" ] ||
+    fail "unexpected interactive tokens args: $(sed -n '1p' "$FAKE_TOKENS_LOG")"
+
+  # 2. One-shot command substitution returns quickly even while tokens sleeps 2s and writes noise.
+  (
+    export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/claude.toml"
+    export FAKE_TOKENS_SLEEP=2
+    export FAKE_TOKENS_NOISE=1
+    export FAKE_TOKENS_EXIT=1
+    stderr_file="$tmp_dir/quota-oneshot.err"
+    start_ms=$(bun -e 'console.log(Date.now())')
+    actual=$(a "hello" 2>"$stderr_file")
+    end_ms=$(bun -e 'console.log(Date.now())')
+    elapsed_ms=$((end_ms - start_ms))
+    [ "$elapsed_ms" -lt 1500 ] || fail "command substitution waited for background tokens (${elapsed_ms}ms)"
+    [ "$(cat "$stderr_file")" = "a: claude (opus high)" ] || fail "tokens stderr leaked: $(cat "$stderr_file")"
+    expected=$(printf 'osc52=unset\nargc=7\narg=<--model>\narg=<opus>\narg=<--effort>\narg=<high>\narg=<-p>\narg=<-->\narg=<hello>\n')
+    [ "$actual" = "$expected" ] || fail "tokens stdout leaked into one-shot output: $actual"
+  )
+  wait_for_lines 2
+  [ "$(sed -n '2p' "$FAKE_TOKENS_LOG")" = "--record --harness claude --if-older-than 900" ] ||
+    fail "unexpected one-shot tokens args: $(sed -n '2p' "$FAKE_TOKENS_LOG")"
+
+  # 3. Continue (-c) launch triggers tokens for the recorded logical harness.
+  (
+    cd "$tmp_dir/work/alpha"
+    export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/both.toml"
+    a -c >/dev/null 2>/dev/null
+  )
+  wait_for_lines 3
+  [ "$(sed -n '3p' "$FAKE_TOKENS_LOG")" = "--record --harness agy --if-older-than 900" ] ||
+    fail "unexpected continue tokens args: $(sed -n '3p' "$FAKE_TOKENS_LOG")"
+
+  # 4. Non-launch modes (--dry-run, --list, --help) and errors MUST NOT invoke tokens.
+  (
+    export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/agy.toml"
+    a --dry-run >/dev/null
+    a --list >/dev/null
+    a --help >/dev/null
+    a --unknown-flag >/dev/null 2>&1 || :
+  )
+  sleep 0.1
+  [ "$(wc -l < "$FAKE_TOKENS_LOG" | tr -d ' ')" -eq 3 ] ||
+    fail "non-launch mode invoked tokens: $(cat "$FAKE_TOKENS_LOG")"
+
+  # 5. Missing tokens on PATH never blocks a or changes its output/exit code.
+  (
+    no_tokens_bin="$tmp_dir/no-tokens-bin"
+    mkdir -p "$no_tokens_bin"
+    ln -sf "$(command -v bun)" "$no_tokens_bin/bun"
+    ln -sf "$tmp_dir/bin/fake-agy" "$no_tokens_bin/fake-agy"
+    export PATH="$no_tokens_bin:/usr/bin:/bin"
+    export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/agy.toml"
+    export FAKE_HARNESS_EXIT=5
+    stderr_file="$tmp_dir/no-tokens.err"
+    result=0
+    actual=$(a 2>"$stderr_file") || result=$?
+    [ "$result" = 5 ] || fail "missing tokens changed exit code: got $result"
+    [ "$(cat "$stderr_file")" = "a: agy (gemini-4-neon-high)" ] || fail "missing tokens changed stderr: $(cat "$stderr_file")"
+    expected=$(printf 'osc52=unset\nargc=2\narg=<--model>\narg=<gemini-4-neon-high>\n')
+    [ "$actual" = "$expected" ] || fail "missing tokens changed stdout: $actual"
+  )
+)
+
 test_dispatch_aliases_keep_the_prompt_and_only_request_fast_mode_when_asked
 test_launches_available_harness_prints_stderr_notice_and_propagates_exit_code
 test_one_shot_and_interactive_prompts_preserve_complex_text_and_stdout_isolation
@@ -338,4 +442,5 @@ test_unwritable_state_dir_warns_without_blocking_interactive_launch
 test_dry_run_and_help_write_stdout_without_launching_harness
 test_pi_selection_preserves_rex_osc52_wrapper_without_leaking_env
 test_errors_return_nonzero_without_launching
+test_launches_trigger_detached_quota_check_without_blocking_or_polluting_output
 printf 'PASS: a shell function one-shot, interactive, continue, dry-run, pi wrapper, and error handling\n'
