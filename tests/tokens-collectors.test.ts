@@ -24,14 +24,15 @@ import {
   resolveCollectorKind,
   type CollectorContext,
 } from "../dot_config/tokens/collectors/registry";
-import type {
-  FileEntry,
-  FileSystem,
-  HttpClient,
-  HttpResponse,
-  ProcessRequest,
-  ProcessResult,
-  ProcessRunner,
+import {
+  createFetchHttpClient,
+  type FileEntry,
+  type FileSystem,
+  type HttpClient,
+  type HttpResponse,
+  type ProcessRequest,
+  type ProcessResult,
+  type ProcessRunner,
 } from "../dot_config/tokens/collectors/types";
 
 const agyHarness: HarnessConfig = {
@@ -703,6 +704,108 @@ describe("claude collector", () => {
       dayBounds: fixedDayBounds,
     });
     expect(localOnly?.today.totalTokens).toBe(150);
+  });
+
+  test("parseClaudeProjectLines_keeps_latest_streaming_chunk_even_when_arriving_out_of_order", () => {
+    const lines = [
+      // Final chunk appears first (later timestamp, higher output_tokens)
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-30T01:00:09Z",
+        requestId: "req_1",
+        message: {
+          id: "msg_1",
+          model: "claude-opus-5-6",
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 2_000,
+            cache_creation_input_tokens: 300,
+            output_tokens: 450,
+          },
+        },
+      }),
+      // Earlier partial chunk appears later (earlier timestamp, lower output_tokens)
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-30T01:00:02Z",
+        requestId: "req_1",
+        message: {
+          id: "msg_1",
+          model: "claude-opus-5-6",
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 2_000,
+            cache_creation_input_tokens: 300,
+            output_tokens: 12,
+          },
+        },
+      }),
+      // Same timestamp tie-break: smaller total must not overwrite larger total
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-30T01:00:09Z",
+        requestId: "req_1",
+        message: {
+          id: "msg_1",
+          model: "claude-opus-5-6",
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 2_000,
+            cache_creation_input_tokens: 300,
+            output_tokens: 200,
+          },
+        },
+      }),
+    ];
+
+    const usage = parseClaudeProjectLines(lines, dayStart, dayEnd);
+    expect(usage.today.outputTokens).toBe(450);
+    expect(usage.today.totalTokens).toBe(2_850);
+  });
+
+  test("collectClaude_redacts_bearer_token_even_when_split_by_ansi_escapes", async () => {
+    const secretToken = "sk-ant-oat01-SPLIT-SECRET-999";
+    const splitBody = `Unauthorized for sk-ant-oat01-\x1b[31mSPLIT-SECRET\x1b[0m-999`;
+    const credStore: ClaudeCredentialStore = {
+      async read() {
+        return { accessToken: secretToken, expiresAtMs: null, subscriptionType: "max" };
+      },
+    };
+    const http: HttpClient = {
+      async get() {
+        return { status: 401, ok: false, body: splitBody };
+      },
+    };
+
+    const snap = await collectClaude(claudeHarness, {
+      http,
+      credentials: credStore,
+      fs: makeFakeFs({}),
+      claudeConfigDir: "/home/test/.claude",
+      now: () => Date.parse("2026-12-30T02:00:00Z"),
+      dayBounds: fixedDayBounds,
+    });
+    expect(snap.status).toBe("error");
+    expect(snap.error).not.toContain(secretToken);
+    expect(snap.error).toContain("[redacted]");
+  });
+
+  test("createFetchHttpClient_aborts_in_flight_request_when_shutdown_signal_fires", async () => {
+    const shutdown = new AbortController();
+    let aborted = false;
+    const fakeFetch = ((_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new Error("aborted"));
+        });
+      })) as typeof fetch;
+
+    const client = createFetchHttpClient(shutdown.signal, fakeFetch);
+    const pending = client.get("https://example.invalid", {}, 10_000);
+    shutdown.abort();
+    await expect(pending).rejects.toThrow("aborted");
+    expect(aborted).toBe(true);
   });
 });
 

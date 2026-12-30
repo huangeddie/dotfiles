@@ -18,6 +18,7 @@ import {
   type LocalTokenUsage,
   type QuotaBucket,
 } from "../dot_config/tokens/model";
+import { formatHarnessLines } from "../dot_config/tokens/ui";
 
 const sampleHarnesses: HarnessConfig[] = [
   {
@@ -228,6 +229,134 @@ describe("tokens model", () => {
     expect(merged.status).toBe("error");
     expect(merged.lastSuccessAtMs).toBeNull();
     expect(merged.error).toBe("credentials missing");
+  });
+
+  test("mergeHarnessUpdate_preserves_prior_live_buckets_when_cached_update_has_empty_buckets", () => {
+    const prev: HarnessSnapshot = {
+      name: "claude",
+      command: "claude",
+      models: [{ name: "opus", effort: "high" }],
+      status: "live",
+      source: "live",
+      plan: "max",
+      credits: "4.50 / 50.00 (9%)",
+      buckets: [sampleBucket],
+      localTokens: sampleLocalTokens,
+      lastSuccessAtMs: 2_000,
+      lastAttemptAtMs: 2_000,
+      error: null,
+      refreshing: true,
+    };
+
+    const next: HarnessSnapshot = {
+      name: "claude",
+      command: "claude",
+      models: [{ name: "opus", effort: "high" }],
+      status: "cached",
+      source: "local-cache",
+      plan: "max",
+      credits: null,
+      buckets: [],
+      localTokens: sampleLocalTokens,
+      lastSuccessAtMs: null,
+      lastAttemptAtMs: 3_000,
+      error: "credentials expired (run claude to refresh)",
+      refreshing: false,
+    };
+
+    const merged = mergeHarnessUpdate(prev, next);
+    expect(merged.status).toBe("stale");
+    expect(merged.source).toBe("live");
+    expect(merged.buckets).toEqual([sampleBucket]);
+    expect(merged.credits).toBe("4.50 / 50.00 (9%)");
+    expect(merged.lastSuccessAtMs).toBe(2_000);
+    expect(merged.lastAttemptAtMs).toBe(3_000);
+    expect(merged.error).toContain("credentials expired");
+  });
+
+  test("mergeHarnessUpdate_preserves_newer_live_buckets_when_cached_fallback_is_older", () => {
+    const prev: HarnessSnapshot = {
+      name: "codex",
+      command: "codex",
+      models: [{ name: "gpt-6.3-astra", effort: "high" }],
+      status: "live",
+      source: "live",
+      plan: "plus",
+      credits: "19211.48",
+      buckets: [{ ...sampleBucket, remainingPercent: 80 }],
+      localTokens: sampleLocalTokens,
+      lastSuccessAtMs: 5_000,
+      lastAttemptAtMs: 5_000,
+      error: null,
+      refreshing: true,
+    };
+
+    const olderFallback: HarnessSnapshot = {
+      name: "codex",
+      command: "codex",
+      models: [{ name: "gpt-6.3-astra", effort: "high" }],
+      status: "cached",
+      source: "local-cache",
+      plan: "plus",
+      credits: "19211.48",
+      buckets: [{ ...sampleBucket, remainingPercent: 40 }],
+      localTokens: sampleLocalTokens,
+      lastSuccessAtMs: 1_000,
+      lastAttemptAtMs: 6_000,
+      error: "live query failed (offline); showing last session",
+      refreshing: false,
+    };
+
+    const merged = mergeHarnessUpdate(prev, olderFallback);
+    expect(merged.status).toBe("stale");
+    expect(merged.source).toBe("live");
+    expect(merged.buckets[0]?.remainingPercent).toBe(80);
+    expect(merged.lastSuccessAtMs).toBe(5_000);
+    expect(merged.lastAttemptAtMs).toBe(6_000);
+    expect(merged.error).toContain("live query failed");
+  });
+
+  test("formatHarnessLines_shows_error_and_omits_dash_on_collapsed_cached_rows", () => {
+    const localOnlyClaude: HarnessSnapshot = {
+      name: "claude",
+      command: "claude",
+      models: [{ name: "opus", effort: "high" }],
+      status: "cached",
+      source: "local-cache",
+      plan: "max",
+      credits: null,
+      buckets: [],
+      localTokens: sampleLocalTokens,
+      lastSuccessAtMs: null,
+      lastAttemptAtMs: 10_000,
+      error: "credentials expired (run claude to refresh)",
+      refreshing: false,
+    };
+
+    const claudeLines = formatHarnessLines(localOnlyClaude, false, false, 100, 10_000);
+    expect(claudeLines[0]).toContain("local only");
+    expect(claudeLines[0]).not.toContain("cached —");
+    expect(claudeLines.some(line => line.includes("! credentials expired"))).toBe(true);
+
+    const cachedCodex: HarnessSnapshot = {
+      name: "codex",
+      command: "codex",
+      models: [{ name: "gpt-6.3-astra", effort: "high" }],
+      status: "cached",
+      source: "local-cache",
+      plan: "plus",
+      credits: null,
+      buckets: [sampleBucket],
+      localTokens: sampleLocalTokens,
+      lastSuccessAtMs: 1_000,
+      lastAttemptAtMs: 10_000,
+      error: "live query failed (offline); showing last session",
+      refreshing: false,
+    };
+
+    const codexLines = formatHarnessLines(cachedCodex, false, false, 100, 10_000);
+    expect(codexLines[0]).toContain("cached 9s");
+    expect(codexLines.some(line => line.includes("! live query failed"))).toBe(true);
   });
 
   test("updateDashboard_handles_selection_clamping_expand_toggle_and_configReload", () => {

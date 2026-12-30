@@ -35,6 +35,25 @@ export interface HttpClient {
   get(url: string, headers: Record<string, string>, timeoutMs: number): Promise<HttpResponse>;
 }
 
+export function createFetchHttpClient(
+  shutdownSignal?: AbortSignal,
+  fetchFn: typeof fetch = fetch,
+): HttpClient {
+  return {
+    async get(url: string, headers: Record<string, string>, timeoutMs: number): Promise<HttpResponse> {
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const signal = shutdownSignal ? AbortSignal.any([shutdownSignal, timeoutSignal]) : timeoutSignal;
+      const response = await fetchFn(url, {
+        method: "GET",
+        headers,
+        signal,
+      });
+      const body = await response.text();
+      return { status: response.status, ok: response.ok, body };
+    },
+  };
+}
+
 export interface DayBounds {
   startMs: number;
   endMs: number;

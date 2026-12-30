@@ -10,7 +10,15 @@ import {
   type ClaudeCredentialStore,
 } from "./collectors/claude";
 import { createRefreshCoordinator, type CollectorContext } from "./collectors/registry";
-import type { DayBounds, FileEntry, FileSystem, HttpClient, ProcessRequest, ProcessResult, ProcessRunner } from "./collectors/types";
+import {
+  createFetchHttpClient,
+  type DayBounds,
+  type FileEntry,
+  type FileSystem,
+  type ProcessRequest,
+  type ProcessResult,
+  type ProcessRunner,
+} from "./collectors/types";
 import {
   DEFAULT_INTERVAL_SECONDS,
   LOCAL_REFRESH_SECONDS,
@@ -131,20 +139,6 @@ function createRealProcessRunner(activeChildren: Set<Bun.Subprocess>): ProcessRu
   };
 }
 
-function createRealHttpClient(): HttpClient {
-  return {
-    async get(url: string, headers: Record<string, string>, timeoutMs: number) {
-      const response = await fetch(url, {
-        method: "GET",
-        headers,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const body = await response.text();
-      return { status: response.status, ok: response.ok, body };
-    },
-  };
-}
-
 function createClaudeCredentialStore(
   claudeConfigDir: string,
   fs: FileSystem,
@@ -205,9 +199,10 @@ async function main(): Promise<void> {
   const codexHome = process.env.CODEX_HOME?.trim() || join(home, ".codex");
 
   const activeChildren = new Set<Bun.Subprocess>();
+  const shutdownController = new AbortController();
   const runner = createRealProcessRunner(activeChildren);
   const fs = createRealFileSystem();
-  const http = createRealHttpClient();
+  const http = createFetchHttpClient(shutdownController.signal);
   const claudeCredentials = createClaudeCredentialStore(claudeConfigDir, fs, runner);
 
   const ctx: CollectorContext = {
@@ -237,6 +232,7 @@ async function main(): Promise<void> {
     if (finished) return;
     finished = true;
     failure = error;
+    shutdownController.abort();
     for (const timer of intervals) {
       clearInterval(timer);
     }

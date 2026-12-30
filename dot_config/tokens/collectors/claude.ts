@@ -31,9 +31,10 @@ function nonNegativeInt(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 }
 
-function redactSecret(text: string, secret: string): string {
-  if (!secret) return text;
-  return text.split(secret).join("[redacted]");
+function sanitizeAndRedact(raw: string, secret: string, maxLength: number): string {
+  const sanitized = sanitizeTerminalText(raw);
+  const redacted = secret ? sanitized.split(secret).join("[redacted]") : sanitized;
+  return sanitizeTerminalText(redacted, maxLength);
 }
 
 export function parseClaudeCredentialsJson(rawJson: string): ClaudeCredential | null {
@@ -134,10 +135,12 @@ export function parseClaudeOAuthUsage(raw: unknown): {
 
 interface DedupUsageRecord {
   model: string;
+  tsMs: number;
   inputTokens: number;
   cachedInputTokens: number;
   cacheWriteTokens: number;
   outputTokens: number;
+  totalTokens: number;
 }
 
 function collectDedupedMessages(
@@ -174,7 +177,8 @@ function collectDedupedMessages(
     const cachedInputTokens = nonNegativeInt(usage.cache_read_input_tokens);
     const cacheWriteTokens = nonNegativeInt(usage.cache_creation_input_tokens);
     const outputTokens = nonNegativeInt(usage.output_tokens);
-    if (inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens === 0) {
+    const totalTokens = inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens;
+    if (totalTokens === 0) {
       continue;
     }
 
@@ -190,12 +194,22 @@ function collectDedupedMessages(
         ? sanitizeTerminalText(msg.model, 48)
         : "unknown";
 
+    const existing = deduped.get(key);
+    if (
+      existing &&
+      (tsMs < existing.tsMs || (tsMs === existing.tsMs && totalTokens < existing.totalTokens))
+    ) {
+      continue;
+    }
+
     deduped.set(key, {
       model,
+      tsMs,
       inputTokens,
       cachedInputTokens,
       cacheWriteTokens,
       outputTokens,
+      totalTokens,
     });
   }
 }
@@ -403,7 +417,7 @@ export async function collectClaude(
     );
 
     if (!response.ok) {
-      const safeBody = sanitizeTerminalText(redactSecret(response.body, cred.accessToken), 120);
+      const safeBody = sanitizeAndRedact(response.body, cred.accessToken, 120);
       const detail = safeBody ? `HTTP ${response.status}: ${safeBody}` : `HTTP ${response.status}`;
       return {
         name: harness.name,
@@ -426,8 +440,9 @@ export async function collectClaude(
     try {
       parsedBody = JSON.parse(response.body);
     } catch (error) {
-      const detail = sanitizeTerminalText(
-        redactSecret(error instanceof Error ? error.message : String(error), cred.accessToken),
+      const detail = sanitizeAndRedact(
+        error instanceof Error ? error.message : String(error),
+        cred.accessToken,
         120,
       );
       return {
@@ -466,7 +481,7 @@ export async function collectClaude(
     };
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error);
-    const safeMsg = sanitizeTerminalText(redactSecret(rawMsg, cred.accessToken), 160);
+    const safeMsg = sanitizeAndRedact(rawMsg, cred.accessToken, 160);
     return {
       name: harness.name,
       command: harness.command,

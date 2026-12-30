@@ -55,7 +55,7 @@ function formatBucketLine(bucket: QuotaBucket, barWidth: number, nowMs: number, 
   return `    ${label}  ${renderProgressBar(bucket.remainingPercent, barWidth)}  ${pct}  ${reset}`;
 }
 
-function formatHarnessLines(
+export function formatHarnessLines(
   harness: HarnessSnapshot,
   selected: boolean,
   expanded: boolean,
@@ -73,7 +73,9 @@ function formatHarnessLines(
   if (harness.status === "stale") {
     metaParts.push(`stale ${formatAge(harness.lastSuccessAtMs, nowMs)}`);
   } else if (harness.status === "cached") {
-    metaParts.push(`cached ${formatAge(harness.lastSuccessAtMs, nowMs)}`);
+    metaParts.push(
+      harness.lastSuccessAtMs === null ? "local only" : `cached ${formatAge(harness.lastSuccessAtMs, nowMs)}`,
+    );
   } else if (harness.status === "missing") {
     metaParts.push("missing");
   } else if (harness.status === "unsupported") {
@@ -107,7 +109,14 @@ function formatHarnessLines(
     lines.push(tokenLine);
   }
 
-  if (!expanded && harness.error && (harness.status === "error" || harness.status === "stale" || harness.status === "missing")) {
+  if (
+    !expanded &&
+    harness.error &&
+    (harness.status === "error" ||
+      harness.status === "stale" ||
+      harness.status === "cached" ||
+      harness.status === "missing")
+  ) {
     lines.push(`    ! ${sanitizeTerminalText(harness.error, Math.max(24, width - 8))}`);
   }
 

@@ -301,8 +301,15 @@ export function createInitialState(
 export function mergeHarnessUpdate(prev: HarnessSnapshot, next: HarnessSnapshot): HarnessSnapshot {
   const sanitizedError = next.error === null ? null : sanitizeTerminalText(next.error, 200);
   const hadPriorSuccess = prev.lastSuccessAtMs !== null && prev.buckets.length > 0;
+  const shouldPreservePriorAsStale =
+    hadPriorSuccess &&
+    (next.status === "error" ||
+      (next.status === "cached" && next.buckets.length === 0) ||
+      (next.status === "cached" &&
+        prev.source === "live" &&
+        (next.lastSuccessAtMs === null || next.lastSuccessAtMs <= prev.lastSuccessAtMs!)));
 
-  if (next.status === "error" && hadPriorSuccess) {
+  if (shouldPreservePriorAsStale) {
     return {
       ...prev,
       command: next.command,
