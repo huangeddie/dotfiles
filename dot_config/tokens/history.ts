@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HarnessConfig } from "../agent-launcher/select";
 import { parseCodexRateLimits } from "./collectors/codex";
-import { createRefreshCoordinator, type CollectorContext } from "./collectors/registry";
+import { createRefreshCoordinator, resolveCollectorKind, type CollectorContext } from "./collectors/registry";
 import type { FileSystem } from "./collectors/types";
 import { sanitizeTerminalText, type HarnessSnapshot, type QuotaBucket } from "./model";
 
@@ -80,6 +80,10 @@ export interface HistoryStore {
     buckets: readonly QuotaBucket[],
     nowMs: number,
   ): Record<string, BucketPace>;
+  /** Atomically claims a quota check if older than minAgeMs and not rate-limited. */
+  claimCheck(harness: string, nowMs: number, minAgeMs: number): boolean;
+  /** Monotonically records a check timestamp and optional rate-limit retryAtMs. */
+  recordCheck(harness: string, checkedAtMs: number, retryAtMs: number | null): void;
   close(): void;
 }
 
@@ -250,6 +254,12 @@ CREATE TABLE IF NOT EXISTS quota_bin_samples (
   sampled_at_ms INTEGER NOT NULL,
   PRIMARY KEY (window_id, progress_bin)
 );
+
+CREATE TABLE IF NOT EXISTS quota_checks (
+  harness TEXT PRIMARY KEY,
+  checked_at_ms INTEGER NOT NULL,
+  retry_at_ms INTEGER
+);
 `;
 
 export function createSqliteHistoryStore(dbPath: string): HistoryStore {
@@ -365,6 +375,61 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       AND ABS(w.reset_at_ms - ?4) > ?5
       AND w.duration_ms = ?6
   `);
+
+  const selectCheckStmt = db.query<
+    { checked_at_ms: number; retry_at_ms: number | null },
+    [string]
+  >(`
+    SELECT checked_at_ms, retry_at_ms
+    FROM quota_checks
+    WHERE harness = ?1
+  `);
+
+  const claimCheckUpsertStmt = db.query<null, [string, number]>(`
+    INSERT INTO quota_checks (harness, checked_at_ms, retry_at_ms)
+    VALUES (?1, ?2, NULL)
+    ON CONFLICT(harness) DO UPDATE SET
+      checked_at_ms = excluded.checked_at_ms,
+      retry_at_ms = NULL
+  `);
+
+  const recordCheckStmt = db.query<null, [string, number, number | null]>(`
+    INSERT INTO quota_checks (harness, checked_at_ms, retry_at_ms)
+    VALUES (?1, ?2, ?3)
+    ON CONFLICT(harness) DO UPDATE SET
+      checked_at_ms = MAX(quota_checks.checked_at_ms, excluded.checked_at_ms),
+      retry_at_ms = CASE
+        WHEN excluded.retry_at_ms IS NOT NULL THEN
+          CASE
+            WHEN quota_checks.retry_at_ms IS NULL THEN excluded.retry_at_ms
+            ELSE MAX(quota_checks.retry_at_ms, excluded.retry_at_ms)
+          END
+        WHEN excluded.checked_at_ms >= quota_checks.checked_at_ms THEN NULL
+        ELSE quota_checks.retry_at_ms
+      END
+  `);
+
+  const claimCheckTransaction = db.transaction(
+    (harness: string, nowMs: number, minAgeMs: number): boolean => {
+      const existing = selectCheckStmt.get(harness);
+      if (existing) {
+        if (existing.checked_at_ms + minAgeMs > nowMs) {
+          return false;
+        }
+        if (existing.retry_at_ms !== null && existing.retry_at_ms > nowMs) {
+          return false;
+        }
+      }
+      claimCheckUpsertStmt.run(harness, nowMs);
+      return true;
+    },
+  );
+
+  const recordCheckTransaction = db.transaction(
+    (harness: string, checkedAtMs: number, retryAtMs: number | null): void => {
+      recordCheckStmt.run(harness, checkedAtMs, retryAtMs);
+    },
+  );
 
   const recordTransaction = db.transaction((snapshot: HarnessSnapshot, nowMs: number) => {
     for (const bucket of snapshot.buckets) {
@@ -541,6 +606,14 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       return result;
     },
 
+    claimCheck(harness: string, nowMs: number, minAgeMs: number): boolean {
+      return claimCheckTransaction.immediate(harness, nowMs, minAgeMs);
+    },
+
+    recordCheck(harness: string, checkedAtMs: number, retryAtMs: number | null): void {
+      recordCheckTransaction.immediate(harness, checkedAtMs, retryAtMs);
+    },
+
     close(): void {
       db.close();
     },
@@ -566,24 +639,61 @@ export function formatRecordSummary(snapshot: HarnessSnapshot): string {
   return `${sanitizeTerminalText(snapshot.name, 32)}\t${snapshot.status}\t${detail}`;
 }
 
+export interface RecordBatchOptions {
+  ifOlderThanSeconds?: number | null;
+}
+
 export async function runRecordBatch(
   harnesses: readonly HarnessConfig[],
   ctx: CollectorContext,
   store: HistoryStore,
+  options?: RecordBatchOptions,
 ): Promise<RecordBatchResult> {
+  const minAgeMs =
+    options?.ifOlderThanSeconds != null ? options.ifOlderThanSeconds * 1_000 : null;
+  const writeErrors: string[] = [];
+  const skipped = new Set<string>();
+  const toPoll: HarnessConfig[] = [];
+
+  for (const harness of harnesses) {
+    if (
+      minAgeMs !== null &&
+      ctx.which(harness.command) !== null &&
+      resolveCollectorKind(harness) !== "unsupported"
+    ) {
+      try {
+        if (!store.claimCheck(harness.name, ctx.now(), minAgeMs)) {
+          skipped.add(harness.name);
+          continue;
+        }
+      } catch (error) {
+        const detail = sanitizeTerminalText(
+          error instanceof Error ? error.message : String(error),
+          160,
+        );
+        writeErrors.push(`${sanitizeTerminalText(harness.name, 32)}: ${detail || "history write failed"}`);
+        continue;
+      }
+    }
+    toPoll.push(harness);
+  }
+
   const coordinator = createRefreshCoordinator(ctx);
   const collected = new Map<string, { snapshot: HarnessSnapshot; nowMs: number }>();
 
-  await coordinator.refreshAll(harnesses, snapshot => {
+  await coordinator.refreshAll(toPoll, snapshot => {
     collected.set(snapshot.name, { snapshot, nowMs: ctx.now() });
   });
 
   const lines: string[] = [];
-  const writeErrors: string[] = [];
   let supportedAvailable = 0;
   let liveSucceeded = 0;
 
   for (const harness of harnesses) {
+    if (skipped.has(harness.name)) {
+      lines.push(`${sanitizeTerminalText(harness.name, 32)}\tskipped\tchecked recently`);
+      continue;
+    }
     const entry = collected.get(harness.name);
     if (!entry) continue;
     const { snapshot, nowMs } = entry;
@@ -591,6 +701,15 @@ export async function runRecordBatch(
 
     if (snapshot.status !== "missing" && snapshot.status !== "unsupported") {
       supportedAvailable++;
+      try {
+        store.recordCheck(snapshot.name, nowMs, snapshot.retryAtMs ?? null);
+      } catch (error) {
+        const detail = sanitizeTerminalText(
+          error instanceof Error ? error.message : String(error),
+          160,
+        );
+        writeErrors.push(`${sanitizeTerminalText(snapshot.name, 32)}: ${detail || "history write failed"}`);
+      }
       if (snapshot.status === "live" && snapshot.source === "live") {
         try {
           store.recordLiveSnapshot(snapshot, nowMs);
