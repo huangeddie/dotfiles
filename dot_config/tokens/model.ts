@@ -291,8 +291,34 @@ export function formatPaceCompact(pace: BucketPace, narrow: boolean): string {
   return `${glyph} ${deltaText} ${label}`;
 }
 
+export interface HistoryWarningState {
+  writeError: string | null;
+  readError: string | null;
+}
+
+export function resolveHistoryWarning(
+  prev: HistoryWarningState,
+  update: { wrote?: boolean; writeError?: string | null; read?: boolean; readError?: string | null },
+): HistoryWarningState {
+  let writeError = prev.writeError;
+  if (update.wrote) {
+    writeError =
+      update.writeError == null ? null : sanitizeTerminalText(update.writeError, 160) || "history write failed";
+  }
+  let readError = prev.readError;
+  if (update.read) {
+    readError =
+      update.readError == null ? null : sanitizeTerminalText(update.readError, 160) || "history read failed";
+  }
+  return { writeError, readError };
+}
+
+export function formatHistoryWarning(state: HistoryWarningState): string | null {
+  return state.writeError ?? state.readError;
+}
+
 export function formatPaceDetail(bucketLabel: string, pace: BucketPace): string {
-  const label = sanitizeTerminalText(bucketLabel, 14);
+  const label = sanitizeTerminalText(bucketLabel, 36);
   if (pace.baselineKind === "median" && pace.historicalMedian !== null) {
     const meanText = pace.historicalMean === null ? "—" : `${pace.historicalMean}%`;
     return `${label}  ${pace.elapsedPercent}% elapsed · ${pace.currentUsedPercent}% used · med ${pace.historicalMedian}% · mean ${meanText} (n=${pace.sampleCount})`;

@@ -1,7 +1,9 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { HarnessSnapshot, QuotaBucket } from "./model";
+import type { HarnessConfig } from "../agent-launcher/select";
+import { createRefreshCoordinator, type CollectorContext } from "./collectors/registry";
+import { sanitizeTerminalText, type HarnessSnapshot, type QuotaBucket } from "./model";
 
 export const MIN_HISTORICAL_SAMPLES = 3;
 export const NEUTRAL_DELTA_THRESHOLD = 5;
@@ -316,7 +318,7 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       if (snapshot.status !== "live" || snapshot.source !== "live" || snapshot.buckets.length === 0) {
         return;
       }
-      recordTransaction(snapshot, nowMs);
+      recordTransaction.immediate(snapshot, nowMs);
     },
 
     getHistoricalBinUsedPercents(
@@ -357,4 +359,69 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       db.close();
     },
   };
+}
+
+export interface RecordBatchResult {
+  lines: string[];
+  writeErrors: string[];
+  exitCode: number;
+}
+
+export function formatRecordSummary(snapshot: HarnessSnapshot): string {
+  const primaryBuckets = snapshot.buckets.filter(b => b.primary !== false);
+  const shown = primaryBuckets.length > 0 ? primaryBuckets : snapshot.buckets.slice(0, 2);
+  const parts = shown.map(b => `${sanitizeTerminalText(b.label, 12)}=${b.remainingPercent}%`);
+  const detail =
+    parts.length > 0
+      ? parts.join(" ")
+      : snapshot.error
+        ? sanitizeTerminalText(snapshot.error, 120)
+        : "—";
+  return `${sanitizeTerminalText(snapshot.name, 32)}\t${snapshot.status}\t${detail}`;
+}
+
+export async function runRecordBatch(
+  harnesses: readonly HarnessConfig[],
+  ctx: CollectorContext,
+  store: HistoryStore,
+): Promise<RecordBatchResult> {
+  const coordinator = createRefreshCoordinator(ctx);
+  const collected = new Map<string, { snapshot: HarnessSnapshot; nowMs: number }>();
+
+  await coordinator.refreshAll(harnesses, snapshot => {
+    collected.set(snapshot.name, { snapshot, nowMs: ctx.now() });
+  });
+
+  const lines: string[] = [];
+  const writeErrors: string[] = [];
+  let supportedAvailable = 0;
+  let liveSucceeded = 0;
+
+  for (const harness of harnesses) {
+    const entry = collected.get(harness.name);
+    if (!entry) continue;
+    const { snapshot, nowMs } = entry;
+    lines.push(formatRecordSummary(snapshot));
+
+    if (snapshot.status !== "missing" && snapshot.status !== "unsupported") {
+      supportedAvailable++;
+      if (snapshot.status === "live" && snapshot.source === "live") {
+        try {
+          store.recordLiveSnapshot(snapshot, nowMs);
+          liveSucceeded++;
+        } catch (error) {
+          const detail = sanitizeTerminalText(
+            error instanceof Error ? error.message : String(error),
+            160,
+          );
+          writeErrors.push(`${sanitizeTerminalText(snapshot.name, 32)}: ${detail || "history write failed"}`);
+        }
+      }
+    }
+  }
+
+  const exitCode =
+    writeErrors.length > 0 || (supportedAvailable > 0 && liveSucceeded === 0) ? 1 : 0;
+
+  return { lines, writeErrors, exitCode };
 }

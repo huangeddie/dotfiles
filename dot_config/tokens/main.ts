@@ -24,6 +24,7 @@ import {
   computeWindowProgress,
   createSqliteHistoryStore,
   resolveHistoryDbPath,
+  runRecordBatch,
   type BucketPace,
   type HistoryStore,
 } from "./history";
@@ -31,9 +32,12 @@ import {
   DEFAULT_INTERVAL_SECONDS,
   LOCAL_REFRESH_SECONDS,
   createInitialState,
+  formatHistoryWarning,
   parseArgs,
+  resolveHistoryWarning,
   sanitizeTerminalText,
   type HarnessSnapshot,
+  type HistoryWarningState,
 } from "./model";
 
 const HELP = `Usage: tokens [--interval SECONDS] [--record] [--help]
@@ -234,51 +238,25 @@ function computeSnapshotPaces(
   }
 }
 
-function formatRecordSummary(snapshot: HarnessSnapshot): string {
-  const parts = snapshot.buckets
-    .filter(b => b.primary !== false)
-    .map(b => `${sanitizeTerminalText(b.label, 12)}=${b.remainingPercent}%`);
-  const detail =
-    parts.length > 0
-      ? parts.join(" ")
-      : snapshot.error
-        ? sanitizeTerminalText(snapshot.error, 120)
-        : "—";
-  return `${sanitizeTerminalText(snapshot.name, 32)}\t${snapshot.status}\t${detail}`;
-}
-
 async function runRecordOnce(
   harnesses: readonly HarnessConfig[],
   ctx: CollectorContext,
   dbPath: string,
 ): Promise<void> {
   const store = createSqliteHistoryStore(dbPath);
-  const coordinator = createRefreshCoordinator(ctx);
-  const results = new Map<string, HarnessSnapshot>();
   try {
-    await coordinator.refreshAll(harnesses, snapshot => {
-      results.set(snapshot.name, snapshot);
-      store.recordLiveSnapshot(snapshot, ctx.now());
-    });
+    const result = await runRecordBatch(harnesses, ctx, store);
+    for (const line of result.lines) {
+      console.log(line);
+    }
+    for (const err of result.writeErrors) {
+      console.error(`tokens: history write error (${err})`);
+    }
+    if (result.exitCode !== 0) {
+      process.exitCode = result.exitCode;
+    }
   } finally {
     store.close();
-  }
-
-  let supportedAvailable = 0;
-  let succeeded = 0;
-  for (const harness of harnesses) {
-    const snap = results.get(harness.name);
-    if (!snap) continue;
-    console.log(formatRecordSummary(snap));
-    if (snap.status !== "missing" && snap.status !== "unsupported") {
-      supportedAvailable++;
-      if (snap.status === "live" || snap.status === "cached") {
-        succeeded++;
-      }
-    }
-  }
-  if (supportedAvailable > 0 && succeeded === 0) {
-    process.exitCode = 1;
   }
 }
 
@@ -418,14 +396,17 @@ async function main(): Promise<void> {
     renderer.on("handler:error", onRenderError);
     renderer.on("destroy", onDestroy);
 
+    let historyWarnState: HistoryWarningState = {
+      writeError: openedHistory.warning,
+      readError: null,
+    };
+
     const initialState = createInitialState(
       currentHarnesses,
       findAvailableHarnesses(currentHarnesses),
       Date.now(),
     );
-    if (openedHistory.warning) {
-      initialState.historyWarning = openedHistory.warning;
-    }
+    initialState.historyWarning = formatHistoryWarning(historyWarnState);
 
     let triggerRemoteRefresh!: () => void;
     const controller = mountDashboard(renderer, initialState, {
@@ -433,6 +414,19 @@ async function main(): Promise<void> {
       onQuit: () => finish(),
     });
     cleanupUi = controller.cleanup;
+
+    const updateHistoryWarn = (update: {
+      wrote?: boolean;
+      writeError?: string | null;
+      read?: boolean;
+      readError?: string | null;
+    }) => {
+      historyWarnState = resolveHistoryWarning(historyWarnState, update);
+      const formatted = formatHistoryWarning(historyWarnState);
+      if (formatted !== controller.getState().historyWarning) {
+        controller.dispatch({ type: "historyWarning", message: formatted });
+      }
+    };
 
     triggerRemoteRefresh = () => {
       if (finished) return;
@@ -455,21 +449,29 @@ async function main(): Promise<void> {
         snapshot => {
           if (finished) return;
           const nowMs = Date.now();
-          let writeWarning: string | null = null;
-          if (historyStore) {
+          const shouldWrite =
+            historyStore !== null &&
+            snapshot.status === "live" &&
+            snapshot.source === "live" &&
+            snapshot.buckets.length > 0;
+          let writeError: string | null = null;
+          if (shouldWrite) {
             try {
               historyStore.recordLiveSnapshot(snapshot, nowMs);
             } catch (error) {
               const detail = error instanceof Error ? error.message : String(error);
-              writeWarning = sanitizeTerminalText(detail, 160) || "history write failed";
+              writeError = sanitizeTerminalText(detail, 160) || "history write failed";
             }
           }
-          const { paces, warning: readWarning } = computeSnapshotPaces(snapshot, historyStore, nowMs);
-          const historyWarning = writeWarning ?? readWarning;
-          if (historyWarning !== null) {
-            controller.dispatch({ type: "historyWarning", message: historyWarning });
-          } else if (historyStore !== null && controller.getState().historyWarning !== null) {
-            controller.dispatch({ type: "historyWarning", message: null });
+          const shouldRead = historyStore !== null && snapshot.buckets.length > 0;
+          const { paces, warning: readError } = computeSnapshotPaces(snapshot, historyStore, nowMs);
+          if (shouldWrite || shouldRead) {
+            updateHistoryWarn({
+              wrote: shouldWrite,
+              writeError,
+              read: shouldRead,
+              readError,
+            });
           }
           controller.dispatch({
             type: "refreshResult",
@@ -501,9 +503,9 @@ async function main(): Promise<void> {
           );
         });
         if (needsUpdate) {
-          const { paces, warning } = computeSnapshotPaces(harness, historyStore, nowMs);
-          if (warning !== null) {
-            controller.dispatch({ type: "historyWarning", message: warning });
+          const { paces, warning: readError } = computeSnapshotPaces(harness, historyStore, nowMs);
+          if (historyStore !== null) {
+            updateHistoryWarn({ read: true, readError });
           }
           controller.dispatch({ type: "pacesUpdate", harnessName: harness.name, paces });
         }

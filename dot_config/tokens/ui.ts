@@ -154,11 +154,23 @@ export function formatHarnessLines(
       }
     }
 
+    const labelGroups = new Map<string, Set<string>>();
+    for (const bucket of harness.buckets) {
+      if (!paces[bucket.id]) continue;
+      let groups = labelGroups.get(bucket.label);
+      if (!groups) {
+        groups = new Set<string>();
+        labelGroups.set(bucket.label, groups);
+      }
+      groups.add(bucket.group);
+    }
+
     for (const bucket of harness.buckets) {
       const pace = paces[bucket.id];
-      if (pace) {
-        lines.push(`    ${formatPaceDetail(bucket.label, pace)}`);
-      }
+      if (!pace) continue;
+      const collides = (labelGroups.get(bucket.label)?.size ?? 0) > 1;
+      const detailLabel = collides ? `${bucket.group} ${bucket.label}` : bucket.label;
+      lines.push(`    ${formatPaceDetail(detailLabel, pace)}`);
     }
 
     if (harness.credits) {

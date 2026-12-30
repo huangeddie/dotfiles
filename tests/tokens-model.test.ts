@@ -7,6 +7,7 @@ import {
   createInitialState,
   formatAge,
   formatCountdown,
+  formatHistoryWarning,
   formatPaceCompact,
   formatPaceDetail,
   formatTokenCount,
@@ -15,6 +16,7 @@ import {
   remainingFromFraction,
   remainingFromUsedPercent,
   renderProgressBar,
+  resolveHistoryWarning,
   sanitizeTerminalText,
   updateDashboard,
   type HarnessSnapshot,
@@ -633,5 +635,87 @@ describe("tokens model", () => {
     expect(expanded.some(l => l.includes("50% elapsed · 50% used · med 70% · mean 68% (n=8)"))).toBe(
       true,
     );
+  });
+
+  test("formatHarnessLines_disambiguates_duplicate_pace_labels_across_multiple_groups", () => {
+    const gemPace: BucketPace = {
+      elapsedPercent: 50,
+      progressBin: 10,
+      currentUsedPercent: 25,
+      baselineKind: "median",
+      baselinePercent: 50,
+      deltaPercent: -25,
+      signal: "under",
+      sampleCount: 5,
+      historicalMedian: 50,
+      historicalMean: 48,
+    };
+    const thirdPartyPace: BucketPace = {
+      elapsedPercent: 50,
+      progressBin: 10,
+      currentUsedPercent: 10,
+      baselineKind: "pace",
+      baselinePercent: 50,
+      deltaPercent: -40,
+      signal: "under",
+      sampleCount: 1,
+      historicalMedian: 15,
+      historicalMean: 15,
+    };
+    const agySnap: HarnessSnapshot = {
+      name: "agy",
+      command: "agy",
+      models: [{ name: "gemini-4-neon-high" }],
+      status: "live",
+      source: "live",
+      plan: null,
+      credits: null,
+      buckets: [
+        {
+          id: "gemini-5h",
+          group: "Gemini Models",
+          label: "5h",
+          window: "5h",
+          remainingPercent: 75,
+          resetAt: "2026-12-30T05:00:00Z",
+          primary: true,
+        },
+        {
+          id: "3p-5h",
+          group: "Claude and GPT models",
+          label: "5h",
+          window: "5h",
+          remainingPercent: 90,
+          resetAt: "2026-12-30T05:00:00Z",
+          primary: false,
+        },
+      ],
+      paces: { "gemini-5h": gemPace, "3p-5h": thirdPartyPace },
+      localTokens: null,
+      lastSuccessAtMs: 10_000,
+      lastAttemptAtMs: 10_000,
+      error: null,
+      refreshing: false,
+    };
+
+    const expanded = formatHarnessLines(agySnap, true, true, 120, 10_000);
+    expect(expanded.some(l => l.includes("Gemini Models 5h"))).toBe(true);
+    expect(expanded.some(l => l.includes("Claude and GPT models 5h"))).toBe(true);
+  });
+
+  test("resolveHistoryWarning_keeps_write_error_until_a_write_actually_succeeds", () => {
+    let warn = resolveHistoryWarning(
+      { writeError: null, readError: null },
+      { wrote: true, writeError: "SQLITE_READONLY" },
+    );
+    expect(formatHistoryWarning(warn)).toBe("SQLITE_READONLY");
+
+    // Non-DB / read-only refresh must NOT clear the write error
+    warn = resolveHistoryWarning(warn, { wrote: false, read: true, readError: null });
+    expect(formatHistoryWarning(warn)).toBe("SQLITE_READONLY");
+
+    // Only a successful write clears writeError
+    warn = resolveHistoryWarning(warn, { wrote: true, writeError: null });
+    expect(formatHistoryWarning(warn)).toBeNull();
   });
 });

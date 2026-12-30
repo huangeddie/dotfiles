@@ -1,4 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
+import type { HarnessConfig } from "../dot_config/agent-launcher/select";
+import type { CollectorContext } from "../dot_config/tokens/collectors/registry";
 import {
   MIN_HISTORICAL_SAMPLES,
   NEUTRAL_DELTA_THRESHOLD,
@@ -8,6 +13,8 @@ import {
   createSqliteHistoryStore,
   parseWindowDurationMs,
   resolveHistoryDbPath,
+  runRecordBatch,
+  type HistoryStore,
 } from "../dot_config/tokens/history";
 import type { HarnessSnapshot, QuotaBucket } from "../dot_config/tokens/model";
 
@@ -241,5 +248,153 @@ describe("tokens history", () => {
       "/var/state/tokens/history.sqlite",
     );
     expect(resolveHistoryDbPath({}, "/home/u")).toBe("/home/u/.local/state/tokens/history.sqlite");
+  });
+
+  test("runRecordBatch_surfaces_sqlite_write_errors_and_fails_when_only_cached_fallbacks_return", async () => {
+    const agyHarness: HarnessConfig = {
+      name: "agy",
+      command: "agy",
+      modelFlag: "--model",
+      models: [{ name: "gemini-4-neon-high" }],
+    };
+    const claudeHarness: HarnessConfig = {
+      name: "claude",
+      command: "claude",
+      modelFlag: "--model",
+      models: [{ name: "opus" }],
+    };
+
+    const nowMs = Date.parse("2026-12-30T02:30:00Z");
+    const liveAgyCtx: CollectorContext = {
+      runner: {
+        async run() {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              status: "SUCCESS",
+              command: {
+                name: "usage",
+                data: {
+                  groups: [
+                    {
+                      name: "Gemini Models",
+                      buckets: [
+                        {
+                          id: "gemini-5h",
+                          name: "5h",
+                          window: "5h",
+                          remaining_fraction: 0.6,
+                          reset_time: "2026-12-30T05:00:00Z",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+            stderr: "",
+          };
+        },
+      },
+      http: { async get() { return { status: 500, ok: false, body: "boom" }; } },
+      claudeCredentials: { async read() { return null; } },
+      fs: {
+        async readText() { return null; },
+        async listFiles() { return []; },
+      },
+      which: cmd => `/usr/bin/${cmd}`,
+      claudeConfigDir: "/tmp/none",
+      codexHome: "/tmp/none",
+      now: () => nowMs,
+      dayBounds: () => ({ startMs: nowMs - 3_600_000, endMs: nowMs + 3_600_000 }),
+    };
+
+    // Write failure must NOT be swallowed by Promise.allSettled
+    const throwingStore: HistoryStore = {
+      recordLiveSnapshot() {
+        throw new Error("SQLITE_READONLY: attempt to write a readonly database");
+      },
+      getHistoricalBinUsedPercents() { return []; },
+      computePaces() { return {}; },
+      close() {},
+    };
+    const writeErrResult = await runRecordBatch([agyHarness], liveAgyCtx, throwingStore);
+    expect(writeErrResult.exitCode).toBe(1);
+    expect(writeErrResult.writeErrors.some(e => e.includes("SQLITE_READONLY"))).toBe(true);
+
+    // Cached-only fallback (e.g., Claude missing credentials with local tokens) must NOT count as recording success
+    const claudeCachedCtx: CollectorContext = {
+      ...liveAgyCtx,
+      fs: {
+        async listFiles(dir) {
+          return dir.includes("projects") ? [{ path: `${dir}/s.jsonl`, mtimeMs: nowMs }] : [];
+        },
+        async readText() {
+          return JSON.stringify({
+            type: "assistant",
+            timestamp: new Date(nowMs).toISOString(),
+            message: { id: "m1", model: "opus", usage: { input_tokens: 10, output_tokens: 20 } },
+          });
+        },
+      },
+    };
+    const memStore = createSqliteHistoryStore(":memory:");
+    try {
+      const cachedResult = await runRecordBatch([claudeHarness], claudeCachedCtx, memStore);
+      expect(cachedResult.exitCode).toBe(1);
+    } finally {
+      memStore.close();
+    }
+  });
+
+  test("sqliteHistoryStore_uses_immediate_transaction_to_avoid_deferred_upgrade_busy", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tokens-hist-"));
+    const dbPath = join(dir, "history.sqlite");
+    const store = createSqliteHistoryStore(dbPath);
+    try {
+      const resetMs = Date.parse("2026-12-30T05:00:00Z");
+      const nowMs = resetMs - FIVE_HOURS_MS / 2;
+      store.recordLiveSnapshot(
+        makeSnapshot([makeBucket({ remainingPercent: 60, resetAt: new Date(resetMs).toISOString() })]),
+        nowMs,
+      );
+
+      // Spawn a child writer holding BEGIN IMMEDIATE for 150ms while parent calls recordLiveSnapshot.
+      // With deferred BEGIN, reading under WAL then upgrading to write while another writer holds
+      // the lock immediately throws SQLITE_BUSY (ignoring busy_timeout); with BEGIN IMMEDIATE,
+      // SQLite honors busy_timeout=3000 and succeeds once the lock releases.
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { Database } from "bun:sqlite";
+           const d = new Database(${JSON.stringify(dbPath)});
+           d.exec("PRAGMA busy_timeout = 3000;");
+           d.exec("BEGIN IMMEDIATE;");
+           d.exec("UPDATE quota_windows SET last_seen_ms = last_seen_ms + 1;");
+           console.log("LOCKED");
+           await Bun.sleep(150);
+           d.exec("COMMIT;");
+           d.close();`,
+        ],
+        { stdout: "pipe" },
+      );
+
+      const reader = child.stdout.getReader();
+      await reader.read();
+      reader.releaseLock();
+
+      expect(() =>
+        store.recordLiveSnapshot(
+          makeSnapshot([makeBucket({ remainingPercent: 55, resetAt: new Date(resetMs).toISOString() })]),
+          nowMs + 10_000,
+        ),
+      ).not.toThrow();
+      const code = await child.exited;
+      expect(code).toBe(0);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
