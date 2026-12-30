@@ -37,6 +37,7 @@ interface FakePeer {
   hostId: string | null;
   exitCode?: number;
   screen?: string;
+  killFails?: boolean;
 }
 
 /** Answers rex commands like a local server that knows the given peers. */
@@ -63,7 +64,7 @@ function createFakeRex(peers: Record<string, FakePeer>): { runner: ProcessRunner
       return { ...ok({ exit_code: exitCode }), exitCode };
     }
     if (command === "capture") return ok(peer.screen ?? "");
-    if (command === "kill") return ok("");
+    if (command === "kill") return { ...ok(""), exitCode: peer.killFails ? 1 : 0 };
     throw new Error(`unexpected remote command: ${argv.join(" ")}`);
   };
   return {
@@ -144,20 +145,37 @@ describe("tokens sync", () => {
     ]);
   });
 
-  for (const [name, peer] of [
-    ["export_fails", { hostId: "mini-id", exitCode: 1, screen: "tokens failed: unknown option: --export" }],
-    ["output_is_invalid", { hostId: "mini-id", screen: encodeHistory([makeWindow()]).slice(0, -4) }],
+  for (const [name, peer, error] of [
+    ["export_fails", { hostId: "mini-id", exitCode: 1, screen: "unknown option" }, "export failed (exit 1)"],
+    [
+      "output_is_invalid",
+      { hostId: "mini-id", screen: encodeHistory([makeWindow()]).slice(0, -4) },
+      "invalid history: missing or incomplete",
+    ],
   ] as const) {
     test(`syncHistory_closes_remote_session_and_writes_nothing_when_${name}`, async () => {
       const { runner, calls } = createFakeRex({ "Mac Mini": peer });
       await withStore(async store => {
         const [result] = await syncHistory({ runner, store });
-        expect(result?.error).toBeTruthy();
+        expect(result?.error).toBe(error);
         expect(store.exportWindows()).toEqual([]);
       });
       expect(calls).toContain("rex -S Mac Mini kill session-Mac Mini");
     });
   }
+
+  test("syncHistory_reports_a_session_left_behind_even_when_the_export_also_failed", async () => {
+    const { runner } = createFakeRex({
+      "Mac Mini": { hostId: "mini-id", exitCode: 1, killFails: true },
+      "Mini PC": { hostId: "minipc-id", screen: encodeHistory([makeWindow()]), killFails: true },
+    });
+    await withStore(async store => {
+      expect(await syncHistory({ runner, store })).toEqual([
+        { label: "Mac Mini", windows: 0, error: "export failed (exit 1); session cleanup failed" },
+        { label: "Mini PC", windows: 1, error: "session cleanup failed" },
+      ]);
+    });
+  });
 
   test("syncHistory_returns_empty_without_hosts", async () => {
     const { runner, calls } = createFakeRex({});

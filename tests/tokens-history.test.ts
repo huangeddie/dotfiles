@@ -665,9 +665,9 @@ describe("tokens history", () => {
       const bin10Pace = store.computePaces("codex", [probeBucket], probeReset - FIVE_HOURS_MS * 0.5);
       expect(bin10Pace["codex:primary"]?.historicalMedian).toBe(78);
 
-      // Bin 12 (never observed live) SHOULD receive the synthetic 46% carry-forward
+      // Bin 12 (never observed) carries the newest earlier reading, the 78% live sample, not the older 46%
       const bin12Pace = store.computePaces("codex", [probeBucket], probeReset - FIVE_HOURS_MS * 0.38);
-      expect(bin12Pace["codex:primary"]?.historicalMedian).toBe(46);
+      expect(bin12Pace["codex:primary"]?.historicalMedian).toBe(78);
     } finally {
       store.close();
     }
@@ -715,6 +715,23 @@ describe("tokens history", () => {
     const a = [makeWindow([[5, 34, t5], [10, 34, t5]])]; // bin 10 carried forward from t5
     const b = [makeWindow([[10, 100, t10]])];
     const expected = [makeWindow([[5, 34, t5], [10, 100, t10]])];
+    expect(importInto(a, b)).toEqual(expected);
+    expect(importInto(b, a)).toEqual(expected);
+  });
+
+  test("importWindows_replaces_carried_forward_readings_that_an_earlier_bin_supersedes", () => {
+    const at = (bin: number) => CODEX_RESET_MS - FIVE_HOURS_MS * (1 - (bin + 0.5) / 20);
+    const bins = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    // Machine A stopped at bin 5. Machine B carried on, but was only seen at bins 8 and 12.
+    const a = [makeWindow(bins(5, 19).map(bin => [bin, 34, at(5)] as const))];
+    const b = [makeWindow([[8, 50, at(8)], ...bins(12, 19).map(bin => [bin, 70, at(12)] as const)])];
+    const expected = [
+      makeWindow([
+        ...bins(5, 7).map(bin => [bin, 34, at(5)] as const),
+        ...bins(8, 11).map(bin => [bin, 50, at(8)] as const),
+        ...bins(12, 19).map(bin => [bin, 70, at(12)] as const),
+      ]),
+    ];
     expect(importInto(a, b)).toEqual(expected);
     expect(importInto(b, a)).toEqual(expected);
   });

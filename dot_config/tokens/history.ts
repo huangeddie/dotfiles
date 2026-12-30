@@ -316,6 +316,20 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
            AND excluded.used_percent > quota_bin_samples.used_percent)
   `);
 
+  // Each machine carries its last reading forward to the end of a finished window.
+  // Another machine may have read higher usage in between, which supersedes the rest.
+  const supersedeCarriedStmt = db.query<null, [number]>(`
+    UPDATE quota_bin_samples AS later
+    SET (used_percent, sampled_at_ms) = (
+      SELECT used_percent, sampled_at_ms
+      FROM quota_bin_samples
+      WHERE window_id = later.window_id AND progress_bin <= later.progress_bin
+      ORDER BY sampled_at_ms DESC, used_percent DESC
+      LIMIT 1
+    )
+    WHERE window_id = ?1
+  `);
+
   const exportStmt = db.query<
     {
       id: number;
@@ -444,6 +458,7 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       mergeSampleStmt.run(windowId, bin, clamped, sample.sampledAtMs);
       upserted++;
     }
+    supersedeCarriedStmt.run(windowId);
     return upserted;
   };
   const recordWindowBinsTransaction = db.transaction(mergeWindow);

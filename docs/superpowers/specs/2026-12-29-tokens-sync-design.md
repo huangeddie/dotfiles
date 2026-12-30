@@ -58,8 +58,11 @@ Codex history already in the other machines' session logs.
 - **Merge:** Validate the whole payload before writing, and apply each peer's
   payload in one transaction. Match windows by harness, bucket, duration, and
   reset time within the existing tolerance. For each bin keep the reading with
-  the newest `sampled_at_ms`; on a tie keep the higher percentage. Repeating a
-  sync, or changing the order of peers, does not change which reading wins.
+  the newest `sampled_at_ms`; on a tie keep the higher percentage. Then replace
+  any bin whose reading is older than one in an earlier bin of the same window,
+  so one machine's carried-forward reading cannot hide usage seen by another.
+  Repeating a sync, or changing the order of peers, does not change which
+  reading wins.
 - **Window lengths:** Older Codex logs store weekly windows under the
   `codex:primary` ID now used for 5h. Window matching and baseline queries also
   filter on `duration_ms`. No schema change.

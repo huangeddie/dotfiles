@@ -154,7 +154,7 @@ async function pullPeer(runner: ProcessRunner, store: HistoryStore, label: strin
     if (session !== null) {
       const closed = await remote(REQUEST_TIMEOUT_MS, "kill", session).catch(() => null);
       if (closed?.exitCode !== 0) {
-        error ??= "session cleanup failed";
+        error = [error, "session cleanup failed"].filter(Boolean).join("; ");
       }
     }
   }
