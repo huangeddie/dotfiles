@@ -27,9 +27,9 @@ live upstream source:
 - **claude:** Confirm live 5h / 7d remaining percentages match Claude's usage
   view and today's token total updates within ~5s after a Claude turn. Verify
   expanding `claude` (`Enter`) shows model-specific 7d buckets (when returned),
-  per-model today token counts, and extra usage (when enabled). Confirm no
-  access token ever appears in any error text when credentials are expired or
-  rejected.
+  per-model today token counts, and spending against the monthly credit cap
+  (when reported). Confirm no access token ever appears in any error text when
+  credentials are expired or rejected.
 
 ## Interactive TUI and Live Config Reload
 

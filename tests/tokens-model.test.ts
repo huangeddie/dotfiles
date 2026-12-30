@@ -192,6 +192,17 @@ describe("tokens model", () => {
     );
   });
 
+  test("formatHarnessLines_always_shows_credits_and_adds_their_detail_when_expanded", () => {
+    const snap = createInitialState([sampleHarnesses[1]!], new Set(["claude"]), 1_000).harnesses[0]!;
+    const harness = { ...snap, credits: "none left", creditsDetail: "$0.00 of $40.00 cap spent" };
+    const collapsed = formatHarnessLines(harness, false, false, 100, 1_000).join("\n");
+    const expanded = formatHarnessLines(harness, false, true, 100, 1_000).join("\n");
+    expect(collapsed).toMatch(/credits +none left/);
+    expect(collapsed).not.toContain("cap spent");
+    expect(expanded).toMatch(/credits +none left/);
+    expect(expanded).toContain("$0.00 of $40.00 cap spent");
+  });
+
   test("wide rails distinguish 35% usage from the band starting at 38%", () => {
     const now = Date.parse("2026-12-29T23:11:00Z");
     const bucket = { ...sampleBucket, remainingPercent: 65 };

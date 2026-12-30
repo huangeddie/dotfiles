@@ -61,7 +61,9 @@ export interface HarnessSnapshot {
   status: HarnessStatus;
   source: SnapshotSource;
   plan: string | null;
+  /** Usage credits outside the subscription, ready to display. */
   credits: string | null;
+  creditsDetail?: string | null;
   buckets: QuotaBucket[];
   paces?: Record<string, BucketPace>;
   localTokens: LocalTokenUsage | null;

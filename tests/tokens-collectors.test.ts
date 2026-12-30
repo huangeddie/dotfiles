@@ -335,7 +335,7 @@ describe("codex collector", () => {
       },
     });
     expect(camel.plan).toBe("plus");
-    expect(camel.credits).toBe("19211.48");
+    expect(camel.credits).toBe("19,211 left");
     expect(camel.buckets).toEqual([
       {
         id: "codex:primary",
@@ -379,6 +379,14 @@ describe("codex collector", () => {
       resetAt: new Date(1799114933 * 1000).toISOString(),
       primary: true,
     });
+  });
+
+  test("parseCodexRateLimits_reports_small_and_exhausted_credit_balances", () => {
+    const creditsFor = (credits: unknown) => parseCodexRateLimits({ rateLimits: { limitId: "codex", credits } }).credits;
+    expect(creditsFor({ hasCredits: true, unlimited: false, balance: "7.259" })).toBe("7.25 left");
+    expect(creditsFor({ hasCredits: false, unlimited: false, balance: "0" })).toBe("none left");
+    expect(creditsFor({ hasCredits: true, unlimited: true, balance: null })).toBe("unlimited");
+    expect(creditsFor(null)).toBeNull();
   });
 
   test("parseCodexSessionLines_sums_today_last_token_usage_ignores_yesterday_and_skips_corrupt_lines", () => {
@@ -617,9 +625,11 @@ describe("claude collector", () => {
       seven_day_sonnet: { utilization: 1.0, resets_at: "2027-01-06T20:59:59Z" },
       extra_usage: {
         is_enabled: true,
-        used_credits: 4.5,
-        monthly_limit: 50,
+        used_credits: 450,
+        monthly_limit: 5000,
         utilization: 9,
+        currency: "USD",
+        decimal_places: 2,
       },
     });
 
@@ -652,7 +662,36 @@ describe("claude collector", () => {
         primary: false,
       },
     ]);
-    expect(parsed.extraUsage).toBe("4.50 / 50.00 (9%)");
+    expect(parsed.credits).toBe("$4.50 of $50.00 cap spent");
+  });
+
+  test("parseClaudeOAuthUsage_reports_credits_left_without_presenting_the_cap_as_a_balance", () => {
+    const creditsFor = (extra: object, spend: object = {}) => {
+      const { credits, creditsDetail } = parseClaudeOAuthUsage({
+        extra_usage: { used_credits: 320, monthly_limit: 4000, currency: "USD", decimal_places: 2, ...extra },
+        spend,
+      });
+      return { credits, creditsDetail };
+    };
+    const spent = "$3.20 of $40.00 cap spent";
+
+    expect(creditsFor({ is_enabled: false, disabled_reason: "out_of_credits" }, { balance: null })).toEqual({
+      credits: "none left",
+      creditsDetail: spent,
+    });
+    expect(
+      creditsFor({ is_enabled: true }, { balance: { amount_minor: 1250, currency: "USD", exponent: 2 } }),
+    ).toEqual({ credits: "$12.50 left", creditsDetail: spent });
+    expect(creditsFor({ is_enabled: true }, { balance: { unexpected: 1250 } })).toEqual({
+      credits: spent,
+      creditsDetail: null,
+    });
+    expect(creditsFor({ is_enabled: true, monthly_limit: null })).toEqual({
+      credits: "$3.20 spent",
+      creditsDetail: null,
+    });
+    // Never turned on: nothing to report.
+    expect(creditsFor({ is_enabled: false, disabled_reason: null })).toEqual({ credits: null, creditsDetail: null });
   });
 
   test("parseClaudeProjectLines_deduplicates_streaming_message_ids_filters_today_and_skips_corrupt_lines", () => {

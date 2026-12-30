@@ -313,6 +313,13 @@ function buildHarnessStyledLines(
     lines.push(buildBucketChunks(bucket, paces[bucket.id], barWidth, nowMs, labelWidth, narrow));
   }
 
+  if (harness.credits) {
+    lines.push([
+      chunk("    credits  ", { color: PALETTE.dim }),
+      chunk(sanitizeTerminalText(harness.credits, 40), { color: PALETTE.mid }),
+    ]);
+  }
+
   if (todaySummary !== null && !inlineRight) {
     const totalTokenText = formatTokenCount(harness.localTokens!.today.totalTokens);
     const outTokenText = formatTokenCount(harness.localTokens!.today.outputTokens);
@@ -399,8 +406,8 @@ function buildHarnessStyledLines(
     }
 
     const metaParts: string[] = [];
-    if (harness.credits) {
-      metaParts.push(`credits ${sanitizeTerminalText(harness.credits, 40)}`);
+    if (harness.creditsDetail) {
+      metaParts.push(`credits ${sanitizeTerminalText(harness.creditsDetail, 40)}`);
     }
     metaParts.push(`src ${harness.source}`);
     lines.push([chunk(`        ${metaParts.join(" · ")}`, { color: PALETTE.dim })]);

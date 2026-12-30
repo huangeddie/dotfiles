@@ -90,9 +90,40 @@ const CLAUDE_WINDOWS: readonly ClaudeWindowSpec[] = [
   { key: "seven_day_cowork", label: "7d cowork", window: "weekly", primary: false },
 ];
 
+/** Formats an amount given in minor units, such as cents. Returns null for unexpected input. */
+function formatMoney(minorUnits: unknown, currency: unknown, exponent: unknown): string | null {
+  if (typeof minorUnits !== "number" || !Number.isFinite(minorUnits)) return null;
+  if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) return null;
+  if (typeof exponent !== "number" || !Number.isInteger(exponent) || exponent < 0) return null;
+  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(minorUnits / 10 ** exponent);
+}
+
+function parseCredits(raw: Record<string, unknown>): { credits: string | null; creditsDetail: string | null } {
+  const extra = raw.extra_usage;
+  if (!isRecord(extra)) {
+    return { credits: null, creditsDetail: null };
+  }
+
+  const used = formatMoney(extra.used_credits, extra.currency, extra.decimal_places);
+  const cap = formatMoney(extra.monthly_limit, extra.currency, extra.decimal_places);
+  const spent = used === null ? null : cap === null ? `${used} spent` : `${used} of ${cap} cap spent`;
+
+  const balance = isRecord(raw.spend) && isRecord(raw.spend.balance) ? raw.spend.balance : null;
+  const left = balance && formatMoney(balance.amount_minor, balance.currency, balance.exponent);
+  if (extra.disabled_reason === "out_of_credits" || (left && balance?.amount_minor === 0)) {
+    return { credits: "none left", creditsDetail: spent };
+  }
+  if (left) {
+    return { credits: `${left} left`, creditsDetail: spent };
+  }
+  // Without a balance, show spending. The cap alone would read as money available.
+  return { credits: extra.is_enabled === true ? spent : null, creditsDetail: null };
+}
+
 export function parseClaudeOAuthUsage(raw: unknown): {
   buckets: QuotaBucket[];
-  extraUsage: string | null;
+  credits: string | null;
+  creditsDetail: string | null;
 } {
   if (!isRecord(raw)) {
     throw new Error("invalid claude usage response");
@@ -118,28 +149,7 @@ export function parseClaudeOAuthUsage(raw: unknown): {
     });
   }
 
-  let extraUsage: string | null = null;
-  if (isRecord(raw.extra_usage) && raw.extra_usage.is_enabled === true) {
-    const used =
-      typeof raw.extra_usage.used_credits === "number" && Number.isFinite(raw.extra_usage.used_credits)
-        ? raw.extra_usage.used_credits
-        : null;
-    const limit =
-      typeof raw.extra_usage.monthly_limit === "number" && Number.isFinite(raw.extra_usage.monthly_limit)
-        ? raw.extra_usage.monthly_limit
-        : null;
-    const util =
-      typeof raw.extra_usage.utilization === "number" && Number.isFinite(raw.extra_usage.utilization)
-        ? Math.round(raw.extra_usage.utilization)
-        : null;
-    if (used !== null && limit !== null) {
-      extraUsage = util !== null ? `${used.toFixed(2)} / ${limit.toFixed(2)} (${util}%)` : `${used.toFixed(2)} / ${limit.toFixed(2)}`;
-    } else if (used !== null) {
-      extraUsage = used.toFixed(2);
-    }
-  }
-
-  return { buckets, extraUsage };
+  return { buckets, ...parseCredits(raw) };
 }
 
 interface DedupUsageRecord {
@@ -482,7 +492,8 @@ export async function collectClaude(
       status: "live",
       source: "live",
       plan: cred.subscriptionType,
-      credits: parsed.extraUsage,
+      credits: parsed.credits,
+      creditsDetail: parsed.creditsDetail,
       buckets: parsed.buckets,
       localTokens,
       lastSuccessAtMs: finishedAt,

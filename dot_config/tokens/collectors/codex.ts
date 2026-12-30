@@ -70,21 +70,19 @@ function formatCredits(rawCredits: unknown): string | null {
     return "unlimited";
   }
   const hasCredits = rawCredits.hasCredits ?? rawCredits.has_credits;
-  if (hasCredits !== true) {
+  if (hasCredits === false) {
+    return "none left";
+  }
+  const balance = typeof rawCredits.balance === "string" ? Number.parseFloat(rawCredits.balance) : rawCredits.balance;
+  if (typeof balance !== "number" || !Number.isFinite(balance)) {
     return null;
   }
-  const balance = rawCredits.balance;
-  if (typeof balance === "string" && balance.trim().length > 0) {
-    const parsed = Number.parseFloat(balance);
-    if (Number.isFinite(parsed)) {
-      return parsed.toFixed(2);
-    }
-    return sanitizeTerminalText(balance, 24);
-  }
-  if (typeof balance === "number" && Number.isFinite(balance)) {
-    return balance.toFixed(2);
-  }
-  return null;
+  // Truncate so the display never promises more than is left.
+  const format = new Intl.NumberFormat("en-US", {
+    maximumFractionDigits: balance < 100 ? 2 : 0,
+    roundingMode: "trunc",
+  } as Intl.NumberFormatOptions);
+  return balance > 0 ? `${format.format(balance)} left` : "none left";
 }
 
 function parseSnapshotObject(
