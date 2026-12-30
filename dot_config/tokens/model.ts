@@ -65,6 +65,7 @@ export interface HarnessSnapshot {
   localTokens: LocalTokenUsage | null;
   lastSuccessAtMs: number | null;
   lastAttemptAtMs: number | null;
+  retryAtMs?: number;
   error: string | null;
   refreshing: boolean;
 }
@@ -237,11 +238,11 @@ export function formatTokenCount(count: number): string {
   return String(Math.round(count));
 }
 
-export function formatCountdown(resetAtIso: string | null, nowMs: number): string {
-  if (resetAtIso === null) {
+export function formatCountdown(resetAt: string | number | null, nowMs: number): string {
+  if (resetAt === null) {
     return "—";
   }
-  const targetMs = Date.parse(resetAtIso);
+  const targetMs = typeof resetAt === "number" ? resetAt : Date.parse(resetAt);
   if (!Number.isFinite(targetMs)) {
     return "—";
   }
@@ -293,11 +294,12 @@ export function renderProgressBar(remainingPercent: number, width: number): stri
   return `${"█".repeat(filled)}${"░".repeat(safeWidth - filled)}`;
 }
 
-export type BulletCellKind = "used" | "iqr" | "median" | "pace" | "empty";
+export type BulletCellKind = "used" | "iqr" | "median" | "pace" | "both" | "empty";
 
 export interface BulletRailCell {
-  char: "━" | "▓" | "◆" | "│" | "─";
+  char: "━" | "▓" | "◆" | "│" | "◈" | "─";
   kind: BulletCellKind;
+  used: boolean;
   inIqr: boolean;
 }
 
@@ -330,24 +332,24 @@ export function buildBulletRailCells(
   const iqrStart = hasHistoricalBand ? percentToCellIndex(pace.historicalP25!, safeWidth) : -1;
   const iqrEnd = hasHistoricalBand ? percentToCellIndex(pace.historicalP75!, safeWidth) : -1;
   const medianIdx = hasHistoricalBand ? percentToCellIndex(pace.historicalMedian!, safeWidth) : -1;
-  const paceIdx =
-    pace !== undefined && pace.baselineKind === "pace"
-      ? percentToCellIndex(pace.baselinePercent, safeWidth)
-      : -1;
+  const paceIdx = pace ? percentToCellIndex(pace.elapsedPercent, safeWidth) : -1;
 
   const cells: BulletRailCell[] = [];
   for (let i = 0; i < safeWidth; i++) {
+    const used = i < usedCells;
     const inIqr = hasHistoricalBand && i >= iqrStart && i <= iqrEnd;
-    if (hasHistoricalBand && i === medianIdx) {
-      cells.push({ char: "◆", kind: "median", inIqr });
-    } else if (!hasHistoricalBand && i === paceIdx) {
-      cells.push({ char: "│", kind: "pace", inIqr: false });
-    } else if (i < usedCells) {
-      cells.push({ char: "━", kind: "used", inIqr });
+    if (i === medianIdx && i === paceIdx) {
+      cells.push({ char: "◈", kind: "both", used, inIqr });
+    } else if (i === medianIdx) {
+      cells.push({ char: "◆", kind: "median", used, inIqr });
+    } else if (i === paceIdx) {
+      cells.push({ char: "│", kind: "pace", used, inIqr });
+    } else if (used) {
+      cells.push({ char: "━", kind: "used", used, inIqr });
     } else if (inIqr) {
-      cells.push({ char: "▓", kind: "iqr", inIqr: true });
+      cells.push({ char: "▓", kind: "iqr", used, inIqr });
     } else {
-      cells.push({ char: "─", kind: "empty", inIqr: false });
+      cells.push({ char: "─", kind: "empty", used, inIqr });
     }
   }
   return cells;
@@ -464,6 +466,7 @@ export function mergeHarnessUpdate(prev: HarnessSnapshot, next: HarnessSnapshot)
       status: "stale",
       localTokens: next.localTokens ?? prev.localTokens,
       lastAttemptAtMs: next.lastAttemptAtMs,
+      retryAtMs: next.retryAtMs,
       error: sanitizedError,
       refreshing: false,
     };

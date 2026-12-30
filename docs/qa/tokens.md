@@ -38,6 +38,14 @@ live upstream source:
 - Press `Enter` or `Space` to expand/collapse the selected harness detail block.
 - Press `r` to trigger an immediate refresh and verify the header glyph pulses
   (`◌` -> `●`) without freezing keyboard input.
+- Check that each harness shows its own quota age once, in dim text for live
+  data and amber for stale or cached data. Expand a row and narrow the terminal.
+  The age should remain visible and the dashboard title should have no timer.
+- Simulate a Claude usage HTTP 429 after a successful poll. Verify the last
+  quotas stay visible as stale and the pause counts down in both views.
+  Timer ticks and `r` should skip Claude quota requests until `Retry-After`
+  (five minutes if missing or unusable). Other harnesses and local counts
+  should keep updating. Verify the next successful poll clears the warning.
 - Edit `~/.config/agent-launcher/config.toml` (e.g., add an unknown harness or
   change a model) and press `r`: verify the list updates live and unknown or
   missing-from-`PATH` harnesses display `?` / `✕` statuses.
@@ -60,9 +68,17 @@ live upstream source:
   creates `${XDG_STATE_HOME:-$HOME/.local/state}/tokens/history.sqlite` (or the
   path in `TOKENS_HISTORY_DB`).
 - Inspect the A1 bullet-graph TUI (`tokens`):
-  - Confirm header shows fetch age (`12s ago`) and right-aligned keys (`r  ↑↓  ⏎  q`).
+  - Confirm the title has right-aligned keys (`r  ↑↓  ⏎  q`) and each harness shows its own fetch age.
   - Confirm all three harnesses (`codex`, `agy`, `claude`) display right-aligned `today <total> (<out> out)` tokens.
-  - Confirm 5h / 7d rails grow left→right for `used %`, overlay `▓▓` (`p25–p75`) and `◆` (median, remaining visible even when `used > med`) or `│` (linear pace when `n < 3`), color emerald (`< p25`), sky (`p25–p75`), or coral (`> p75`), show `now / baseline med|pace`, and show `↻ in …` (or `↻ now`).
+  - Check 5h and 7d rails with usage below, inside, and above the historical
+    range. The green line should cross a continuous shaded p25–p75 band.
+    Check that `│` tracks elapsed time even when `◆` shows a historical median.
+    Both markers should turn green when reached. If they round to the same
+    column, check for a single `◈`. With fewer than three samples only `│`
+    should appear. The pace glyph beside the percentages should still change
+    color with the comparison.
+  - On a wide terminal, check that 35% used leaves a visible gap before a
+    38% lower quartile. Check the reset countdown still fits at 80 columns.
   - Expand a harness (`Enter`) and confirm quartile spread (`p25`, `med`, `p75`, `range`, `mean`, `n`) and per-model today token breakdowns render cleanly.
 - Point `TOKENS_HISTORY_DB` at an unwritable path (e.g., `/dev/null/bad.sqlite`)
   and launch `tokens`: confirm the TUI still opens, displays `! history:` in the

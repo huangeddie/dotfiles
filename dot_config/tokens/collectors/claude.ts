@@ -12,6 +12,15 @@ import type { DayBounds, FileSystem, HttpClient } from "./types";
 
 export const CLAUDE_HTTP_TIMEOUT_MS = 10_000;
 export const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+const DEFAULT_RATE_LIMIT_DELAY_MS = 5 * 60_000;
+
+function quotaRetryAt(retryAfter: string | null | undefined, nowMs: number): number {
+  const value = retryAfter?.trim() ?? "";
+  const deadline = /^\d+$/.test(value) ? nowMs + Number(value) * 1_000 : Date.parse(value);
+  return deadline > nowMs && Number.isSafeInteger(deadline)
+    ? deadline
+    : nowMs + DEFAULT_RATE_LIMIT_DELAY_MS;
+}
 
 export interface ClaudeCredential {
   accessToken: string;
@@ -417,6 +426,7 @@ export async function collectClaude(
     );
 
     if (!response.ok) {
+      const finishedAt = deps.now();
       const safeBody = sanitizeAndRedact(response.body, cred.accessToken, 120);
       const detail = safeBody ? `HTTP ${response.status}: ${safeBody}` : `HTTP ${response.status}`;
       return {
@@ -430,8 +440,9 @@ export async function collectClaude(
         buckets: [],
         localTokens,
         lastSuccessAtMs: null,
-        lastAttemptAtMs: deps.now(),
-        error: detail,
+        lastAttemptAtMs: finishedAt,
+        retryAtMs: response.status === 429 ? quotaRetryAt(response.retryAfter, finishedAt) : undefined,
+        error: response.status === 429 ? "Quota lookup rate limited (HTTP 429)" : detail,
         refreshing: false,
       };
     }

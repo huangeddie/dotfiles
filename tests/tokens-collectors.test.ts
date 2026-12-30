@@ -990,6 +990,75 @@ describe("claude collector", () => {
 });
 
 describe("registry and refresh coordinator", () => {
+  test("a Claude 429 pauses only its quota requests until Retry-After, then recovers", async () => {
+    let now = dayStart;
+    let requests = 0;
+    const http = createFetchHttpClient(undefined, (async () => {
+      requests++;
+      return requests === 1
+        ? new Response('{"error":{"type":"rate_limit_error","message":"Rate limited. Please try again later."}}', {
+            status: 429, headers: { "Retry-After": "615" },
+          })
+        : Response.json({ five_hour: { utilization: 6 } });
+    }) as typeof fetch);
+    const coordinator = createRefreshCoordinator({
+      http,
+      claudeCredentials: {
+        async read() { return { accessToken: "tok", expiresAtMs: null, subscriptionType: "max" }; },
+      },
+      runner: {
+        async run() {
+          const stdout = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [] } } });
+          return { exitCode: 0, stdout, stderr: "" };
+        },
+      },
+      fs: makeFakeFs({}),
+      which: command => command,
+      claudeConfigDir: "/claude",
+      codexHome: "/codex",
+      now: () => now,
+      dayBounds: fixedDayBounds,
+    });
+    const seen: string[] = [];
+    const refresh = () => coordinator.refreshAll([claudeHarness, agyHarness], snapshot => {
+      seen.push(snapshot.name + " " + snapshot.status);
+    });
+    await refresh();
+    expect(seen).toContain("claude error");
+    seen.length = 0;
+    now += 60_000;
+    await refresh();
+    now = dayStart + 614_999;
+    await refresh();
+    expect(requests).toBe(1);
+    expect(seen).toEqual(["agy live", "agy live"]);
+    now++;
+    await refresh();
+    expect(seen).toContain("claude live");
+    expect(requests).toBe(2);
+  });
+
+  test("Claude 429s use an HTTP date or fall back to five minutes without a usable retry time", async () => {
+    for (const [retryAfter, delayMs] of [
+      ["Wed, 30 Dec 2026 00:12:00 GMT", 720_000],
+      [undefined, 300_000],
+      ["0", 300_000],
+      ["invalid", 300_000],
+    ] as const) {
+      const snapshot = await collectClaude(claudeHarness, {
+        http: { async get() { return { status: 429, ok: false, body: "raw provider response", retryAfter }; } },
+        credentials: { async read() { return { accessToken: "tok", expiresAtMs: null, subscriptionType: "max" }; } },
+        fs: makeFakeFs({}),
+        claudeConfigDir: "/claude",
+        now: () => dayStart,
+        dayBounds: fixedDayBounds,
+      });
+      expect(snapshot.retryAtMs).toBe(dayStart + delayMs);
+      expect(snapshot.error).toContain("429");
+      expect(snapshot.error).not.toContain("raw provider response");
+    }
+  });
+
   test("registry_marks_missing_and_unsupported_harnesses_explicitly", async () => {
     const piHarness: HarnessConfig = {
       name: "pi",

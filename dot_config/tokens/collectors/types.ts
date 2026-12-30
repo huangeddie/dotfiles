@@ -31,6 +31,7 @@ export interface HttpResponse {
   status: number;
   ok: boolean;
   body: string;
+  retryAfter?: string | null;
 }
 
 export interface HttpClient {
@@ -160,7 +161,7 @@ export function createFetchHttpClient(
         signal,
       });
       const body = await response.text();
-      return { status: response.status, ok: response.ok, body };
+      return { status: response.status, ok: response.ok, body, retryAfter: response.headers.get("retry-after") };
     },
   };
 }

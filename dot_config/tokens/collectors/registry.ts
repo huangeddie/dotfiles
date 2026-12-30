@@ -150,17 +150,22 @@ export interface RefreshCoordinator {
 export function createRefreshCoordinator(ctx: CollectorContext): RefreshCoordinator {
   const inFlightRemote = new Set<string>();
   const inFlightLocal = new Set<string>();
+  const retryAt = new Map<CollectorKind, number>();
 
   return {
     async refreshAll(harnesses, onResult, onStart): Promise<void> {
       const jobs = harnesses.map(async harness => {
-        if (inFlightRemote.has(harness.name)) {
+        const kind = resolveCollectorKind(harness);
+        if (inFlightRemote.has(harness.name) || ctx.now() < (retryAt.get(kind) ?? 0)) {
           return;
         }
         inFlightRemote.add(harness.name);
         onStart?.(harness.name);
         try {
           const snapshot = await collectHarness(harness, ctx);
+          if (snapshot.retryAtMs !== undefined) {
+            retryAt.set(kind, snapshot.retryAtMs);
+          }
           onResult(snapshot);
         } finally {
           inFlightRemote.delete(harness.name);

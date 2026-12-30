@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { HarnessConfig } from "../dot_config/agent-launcher/select";
-import type { BucketPace } from "../dot_config/tokens/history";
+import { computePaceComparison, type BucketPace } from "../dot_config/tokens/history";
 import {
   buildBulletRailCells,
   createInitialState,
@@ -22,7 +22,7 @@ import {
   type LocalTokenUsage,
   type QuotaBucket,
 } from "../dot_config/tokens/model";
-import { formatHarnessLines } from "../dot_config/tokens/ui";
+import { buildRailChunks, formatHarnessLines } from "../dot_config/tokens/ui";
 
 const sampleHarnesses: HarnessConfig[] = [
   {
@@ -178,6 +178,45 @@ describe("tokens model", () => {
     );
   });
 
+  test("wide rails distinguish 35% usage from the band starting at 38%", () => {
+    const now = Date.parse("2026-12-29T23:11:00Z");
+    const bucket = { ...sampleBucket, remainingPercent: 65 };
+    const pace = computePaceComparison(bucket, now, [71, 38, 45, 36, 9, 100, 100, 97])!;
+    const snap = createInitialState([sampleHarnesses[2]!], new Set(["codex"]), now).harnesses[0]!;
+    const lines = formatHarnessLines({
+      ...snap, status: "live", buckets: [bucket], paces: { "5h": pace },
+    }, false, false, 158, now);
+    expect(lines[1]).toMatch(/━{3}│━+.*◆/);
+    expect(lines[1]).toContain("━─▓");
+    expect(lines[1]).toContain("35% / 58% med");
+  });
+
+  test("usage crosses the shaded quartile range and median without losing either layer", () => {
+    const now = Date.parse("2026-12-29T23:11:00Z");
+    const rail = (used: number) => {
+      const bucket = { ...sampleBucket, remainingPercent: 100 - used };
+      const pace = computePaceComparison(bucket, now, [0, 20, 50, 80, 100])!;
+      return buildRailChunks(used, pace, 25);
+    };
+    const before = rail(12);
+    const inside = rail(64);
+    const past = rail(96);
+    const band = before[5]!.bg;
+    expect(band).toBeDefined();
+    for (const cells of [before, inside, past]) {
+      expect(cells[4]!.bg).toBeUndefined();
+      expect(cells[20]!.bg).toBeUndefined();
+      expect(cells[12]!.text).toBe("◆");
+      for (const cell of cells.slice(5, 20)) expect(cell.bg?.toInts()).toEqual(band!.toInts());
+    }
+    const green = before[0]!.fg!.toInts();
+    expect(before[12]!.fg!.toInts()).not.toEqual(green);
+    expect(inside[12]!.fg!.toInts()).toEqual(green);
+    expect(inside[15]!.fg!.toInts()).toEqual(green);
+    expect(inside[16]!.fg!.toInts()).not.toEqual(green);
+    expect(past[20]!.fg!.toInts()).toEqual(green);
+  });
+
   test("buildBulletRailCells_aligns_used_iqr_median_and_pace_markers_and_handles_overshoot", () => {
     const codex7d: BucketPace = {
       elapsedPercent: 15,
@@ -200,8 +239,8 @@ describe("tokens model", () => {
     expect(cells7d[0]?.kind).toBe("used");
     expect(cells7d[1]?.kind).toBe("used");
     expect(cells7d[2]?.kind).toBe("empty");
-    expect(cells7d[6]).toEqual({ char: "◆", kind: "median", inIqr: true });
-    expect(cells7d[4]?.kind).toBe("iqr");
+    expect(cells7d[6]).toEqual({ char: "◆", kind: "median", used: false, inIqr: true });
+    expect(cells7d[4]).toEqual({ char: "│", kind: "pace", used: false, inIqr: true });
     expect(cells7d[9]?.kind).toBe("iqr");
     expect(cells7d[10]?.kind).toBe("empty");
 
@@ -224,11 +263,17 @@ describe("tokens model", () => {
     };
     const overshoot = buildBulletRailCells(74, claude5h, 25);
     expect(overshoot).toHaveLength(25);
-    expect(overshoot[14]).toEqual({ char: "◆", kind: "median", inIqr: true });
-    expect(overshoot[12]).toEqual({ char: "━", kind: "used", inIqr: true });
-    expect(overshoot[16]).toEqual({ char: "━", kind: "used", inIqr: true });
+    expect(overshoot[14]).toEqual({ char: "◆", kind: "median", used: true, inIqr: true });
+    expect(overshoot[12]).toEqual({ char: "━", kind: "used", used: true, inIqr: true });
+    expect(overshoot[16]).toEqual({ char: "│", kind: "pace", used: true, inIqr: true });
     expect(overshoot[17]?.kind).toBe("used");
     expect(overshoot[19]?.kind).toBe("empty");
+
+    // Different percentages can round to the same column on a narrow rail.
+    const combined = buildBulletRailCells(74, { ...claude5h, elapsedPercent: 61 }, 16);
+    expect(combined).toHaveLength(16);
+    expect(combined[9]).toEqual({ char: "◈", kind: "both", used: true, inIqr: true });
+    expect(combined.filter(c => c.kind === "pace" || c.kind === "median")).toHaveLength(0);
 
     // Cold start linear pace at 92% -> Math.round(0.92 * 24) = 22
     const coldPace: BucketPace = {
@@ -249,7 +294,7 @@ describe("tokens model", () => {
     };
     const coldCells = buildBulletRailCells(22, coldPace, 25);
     expect(coldCells).toHaveLength(25);
-    expect(coldCells[22]).toEqual({ char: "│", kind: "pace", inIqr: false });
+    expect(coldCells[22]).toEqual({ char: "│", kind: "pace", used: false, inIqr: false });
     expect(coldCells.some(c => c.kind === "iqr")).toBe(false);
 
     // Boundary safety
@@ -363,6 +408,7 @@ describe("tokens model", () => {
       lastSuccessAtMs: null,
       lastAttemptAtMs: 2_000,
       error: "HTTP 429\x1b[31m rate limited\x1b[0m",
+      retryAtMs: 302_000,
       refreshing: false,
     };
 
@@ -374,6 +420,10 @@ describe("tokens model", () => {
     expect(merged.lastSuccessAtMs).toBe(1_000);
     expect(merged.lastAttemptAtMs).toBe(2_000);
     expect(merged.error).toBe("HTTP 429 rate limited");
+    for (const expanded of [false, true]) {
+      const lines = formatHarnessLines(merged, false, expanded, 100, 62_000);
+      expect(lines.join("\n")).toContain("paused for 4m");
+    }
     expect(merged.refreshing).toBe(false);
   });
 
@@ -491,6 +541,30 @@ describe("tokens model", () => {
     expect(merged.lastSuccessAtMs).toBe(5_000);
     expect(merged.lastAttemptAtMs).toBe(6_000);
     expect(merged.error).toContain("live query failed");
+  });
+
+  test("live headers show each harness's last successful quota age once, even during a new poll", () => {
+    const live: HarnessSnapshot = {
+      ...sampleHarnesses[2]!,
+      status: "live",
+      source: "live",
+      plan: "plus",
+      credits: null,
+      buckets: [sampleBucket],
+      localTokens: sampleLocalTokens,
+      lastSuccessAtMs: 58_000,
+      lastAttemptAtMs: 99_000,
+      error: null,
+      refreshing: true,
+    };
+    const wide = formatHarnessLines(live, false, false, 110, 100_000);
+    expect(wide[0]).toContain("plus · 42s ago");
+    expect(wide[0]).toContain("today 50k");
+    const narrow = formatHarnessLines(live, true, true, 40, 100_000);
+    expect(narrow[0]).toContain("plus · 42s ago");
+    expect(narrow[0]!.length).toBeLessThanOrEqual(40);
+    expect(narrow.slice(1).join("\n")).not.toContain("42s ago");
+    expect(narrow.slice(1).join("\n")).toContain("today 50k");
   });
 
   test("formatHarnessLines_shows_error_and_omits_dash_on_collapsed_cached_rows", () => {

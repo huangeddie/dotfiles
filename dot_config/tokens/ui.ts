@@ -43,7 +43,6 @@ const PALETTE = {
   warn: "#fbbf24",
   hot: "#fb7185",
   iqr: "#475569",
-  iqrBg: "#242c3d",
   track: "#2a3140",
   selectedBg: "#1a1f2b",
 } as const;
@@ -119,50 +118,20 @@ function formatResetLabel(resetAt: string | null, nowMs: number): string {
   return `↻ in ${countdown}`;
 }
 
-function buildRailChunks(
+export function buildRailChunks(
   usedPercent: number,
   pace: BucketPace | undefined,
   barWidth: number,
 ): TextChunk[] {
-  const cells = buildBulletRailCells(usedPercent, pace, barWidth);
-  const fillColor = signalColor(pace?.signal);
-  const out: TextChunk[] = [];
-
-  for (const cell of cells) {
-    let color: string;
-    let background: string | undefined;
-    let isBold = false;
-    switch (cell.kind) {
-      case "median":
-        color = PALETTE.hi;
-        background = cell.inIqr ? PALETTE.iqrBg : undefined;
-        isBold = true;
-        break;
-      case "pace":
-        color = PALETTE.hi;
-        isBold = true;
-        break;
-      case "used":
-        color = fillColor;
-        background = cell.inIqr ? PALETTE.iqrBg : undefined;
-        break;
-      case "iqr":
-        color = PALETTE.iqr;
-        break;
-      case "empty":
-        color = PALETTE.track;
-        break;
-    }
-
-    const prev = out[out.length - 1];
-    // Push each cell cleanly; @opentui/core handles compact chunks directly.
-    if (prev && prev.text.length > 0) {
-      out.push(chunk(cell.char, { color, background, isBold }));
-    } else {
-      out.push(chunk(cell.char, { color, background, isBold }));
-    }
-  }
-  return out;
+  return buildBulletRailCells(usedPercent, pace, barWidth).map(cell => {
+    const marker = cell.kind === "median" || cell.kind === "pace" || cell.kind === "both";
+    const background = cell.inIqr ? PALETTE.iqr : undefined;
+    // The band runs behind the entire line. A covered marker carries the fill color.
+    let color: string = background ?? PALETTE.track;
+    if (marker) color = PALETTE.hi;
+    if (cell.used) color = PALETTE.ok;
+    return chunk(cell.char, { color, background, isBold: marker });
+  });
 }
 
 function buildPaceReadoutChunks(
@@ -258,13 +227,14 @@ function buildHarnessStyledLines(
   const narrow = width < 80;
   const rowBg = selected ? PALETTE.selectedBg : undefined;
   const { glyph, color: glyphColor } = statusGlyph(harness);
-  const modelsText = sanitizeTerminalText(harness.models.map(formatModel).join(", "), 48);
 
   const statusTags: Array<{ text: string; color: string }> = [];
   if (harness.plan) {
     statusTags.push({ text: sanitizeTerminalText(harness.plan, 24), color: PALETTE.dim });
   }
-  if (harness.status === "stale") {
+  if (harness.status === "live" && harness.lastSuccessAtMs !== null) {
+    statusTags.push({ text: formatAge(harness.lastSuccessAtMs, nowMs), color: PALETTE.dim });
+  } else if (harness.status === "stale") {
     statusTags.push({ text: `stale ${formatAge(harness.lastSuccessAtMs, nowMs)}`, color: PALETTE.warn });
   } else if (harness.status === "cached") {
     statusTags.push({
@@ -289,9 +259,13 @@ function buildHarnessStyledLines(
     chunk(`${glyph} `, { color: glyphColor, background: rowBg }),
     chunk(sanitizeTerminalText(harness.name, 24), { color: PALETTE.hi, background: rowBg, isBold: true }),
     chunk("  ", { background: rowBg }),
-    chunk(modelsText, { color: PALETTE.mid, background: rowBg }),
   ];
 
+  // Leave room for the quota age and expansion marker on narrow terminals.
+  const tagWidth = statusTags.reduce((sum, tag) => sum + 3 + tag.text.length, 0);
+  const modelWidth = width - lineText(headerLeft).length - tagWidth - (expanded ? 2 : 0);
+  const modelsText = sanitizeTerminalText(harness.models.map(formatModel).join(", "), Math.max(1, Math.min(48, modelWidth)));
+  headerLeft.push(chunk(modelsText, { color: PALETTE.mid, background: rowBg }));
   for (const tag of statusTags) {
     headerLeft.push(chunk(" · ", { color: PALETTE.dim, background: rowBg }));
     headerLeft.push(chunk(tag.text, { color: tag.color, background: rowBg }));
@@ -333,7 +307,7 @@ function buildHarnessStyledLines(
   const fixedCols = 4 + labelWidth + 2 + 2 + (narrow ? 12 : 20) + 12;
   const barWidth = narrow
     ? Math.max(8, Math.min(16, width - fixedCols))
-    : Math.max(16, Math.min(25, width - fixedCols));
+    : Math.max(16, Math.min(50, width - fixedCols));
 
   for (const bucket of shownBuckets) {
     lines.push(buildBucketChunks(bucket, paces[bucket.id], barWidth, nowMs, labelWidth, narrow));
@@ -349,9 +323,13 @@ function buildHarnessStyledLines(
     ]);
   }
 
+  let error = harness.error;
+  if (error && harness.retryAtMs !== undefined && harness.retryAtMs > nowMs) {
+    error += ` · paused for ${formatCountdown(harness.retryAtMs, nowMs)}`;
+  }
   if (
     !expanded &&
-    harness.error &&
+    error &&
     (harness.status === "error" ||
       harness.status === "stale" ||
       harness.status === "cached" ||
@@ -359,7 +337,7 @@ function buildHarnessStyledLines(
   ) {
     const errColor = harness.status === "cached" || harness.status === "stale" ? PALETTE.warn : PALETTE.hot;
     lines.push([
-      chunk(`    ! ${sanitizeTerminalText(harness.error, Math.max(24, width - 8))}`, { color: errColor }),
+      chunk(`    ! ${sanitizeTerminalText(error, Math.max(24, width - 8))}`, { color: errColor }),
     ]);
   }
 
@@ -374,7 +352,7 @@ function buildHarnessStyledLines(
       const detailFixed = 4 + detailLabelWidth + 2 + 2 + (narrow ? 12 : 20) + 12;
       const detailBarWidth = narrow
         ? Math.max(6, Math.min(14, width - detailFixed))
-        : Math.max(12, Math.min(22, width - detailFixed));
+        : Math.max(12, Math.min(50, width - detailFixed));
       for (const bucket of secondaryBuckets) {
         if (bucket.group !== currentGroup) {
           currentGroup = bucket.group;
@@ -425,13 +403,12 @@ function buildHarnessStyledLines(
       metaParts.push(`credits ${sanitizeTerminalText(harness.credits, 40)}`);
     }
     metaParts.push(`src ${harness.source}`);
-    metaParts.push(`updated ${formatAge(harness.lastSuccessAtMs, nowMs)}`);
     lines.push([chunk(`        ${metaParts.join(" · ")}`, { color: PALETTE.dim })]);
 
-    if (harness.error) {
+    if (error) {
       const errColor = harness.status === "cached" || harness.status === "stale" ? PALETTE.warn : PALETTE.hot;
       lines.push([
-        chunk(`        ! ${sanitizeTerminalText(harness.error, Math.max(24, width - 10))}`, {
+        chunk(`        ! ${sanitizeTerminalText(error, Math.max(24, width - 10))}`, {
           color: errColor,
         }),
       ]);
@@ -502,16 +479,11 @@ export function mountDashboard(
     if (!active) return;
     const width = Math.max(40, renderer.width - 2);
     const anyRefreshing = state.harnesses.some(h => h.refreshing);
-    const latestSuccess = state.harnesses.reduce<number | null>(
-      (max, h) => (h.lastSuccessAtMs !== null && (max === null || h.lastSuccessAtMs > max) ? h.lastSuccessAtMs : max),
-      null,
-    );
     const headerGlyph = anyRefreshing ? "◌" : "●";
     const headerGlyphColor = anyRefreshing ? PALETTE.neu : PALETTE.ok;
-    const ageLabel = latestSuccess === null ? "—" : formatAge(latestSuccess, state.nowMs);
     const keys = width < 64 ? "r ↑↓ ⏎ q" : "r  ↑↓  ⏎  q";
 
-    const titleLeft = `${headerGlyph} tokens  ${ageLabel}`;
+    const titleLeft = `${headerGlyph} tokens`;
     const headerGap = Math.max(2, width - titleLeft.length - keys.length);
     const warningLines: TextChunk[][] = [];
     if (state.configWarning) {
@@ -525,7 +497,6 @@ export function mountDashboard(
       [
         chunk(`${headerGlyph} `, { color: headerGlyphColor }),
         chunk("tokens", { color: PALETTE.hi, isBold: true }),
-        chunk(`  ${ageLabel}`, { color: PALETTE.dim }),
         chunk(" ".repeat(headerGap), { color: PALETTE.dim }),
         chunk(keys, { color: PALETTE.dim }),
       ],
@@ -568,7 +539,12 @@ export function mountDashboard(
     if (width >= 50) {
       bodyLines.push([chunk("", { color: PALETTE.dim })]);
       bodyLines.push([
-        chunk("  ━━ used   ▓▓ p25–p75   ◆ median   │ linear pace", { color: PALETTE.dim }),
+        chunk("  ━━", { color: PALETTE.ok }),
+        chunk(" used   ", { color: PALETTE.dim }),
+        chunk("▓▓", { color: PALETTE.iqr, background: PALETTE.iqr }),
+        chunk(width >= 58
+          ? " p25–p75   ◆ median   │ linear pace   ◈ both"
+          : " p25–p75  ◆ med  │ pace  ◈ both", { color: PALETTE.dim }),
       ]);
     }
 
