@@ -79,15 +79,15 @@ const sampleLocalTokens: LocalTokenUsage = {
 };
 
 describe("tokens model", () => {
-  test("parseArgs_defaults_to_60s_interval_without_help", () => {
-    expect(parseArgs([])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 });
+  test("parseArgs_defaults_to_five_minute_interval_without_help", () => {
+    expect(parseArgs([])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 });
   });
 
   test("parseArgs_accepts_interval_and_help_and_rejects_invalid_values", () => {
     expect(parseArgs(["--interval", "30"])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 30 });
     expect(parseArgs(["--interval=15"])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 15 });
-    expect(parseArgs(["--help"])).toEqual({ help: true, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 });
-    expect(parseArgs(["-h"])).toEqual({ help: true, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 });
+    expect(parseArgs(["--help"])).toEqual({ help: true, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 });
+    expect(parseArgs(["-h"])).toEqual({ help: true, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 });
     expect(() => parseArgs(["--interval"])).toThrow();
     expect(() => parseArgs(["--interval", "0"])).toThrow();
     expect(() => parseArgs(["--interval", "-5"])).toThrow();
@@ -98,20 +98,20 @@ describe("tokens model", () => {
   });
 
   test("parseArgs_supports_record_and_rejects_record_with_interval", () => {
-    expect(parseArgs(["--record"])).toEqual({ help: false, record: true, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 });
+    expect(parseArgs(["--record"])).toEqual({ help: false, record: true, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 });
     expect(() => parseArgs(["--record", "--interval", "30"])).toThrow();
     expect(() => parseArgs(["--interval", "30", "--record"])).toThrow();
   });
 
   test("parseArgs_supports_backfill_and_rejects_conflicts_with_record_or_interval", () => {
-    expect(parseArgs(["--backfill"])).toEqual({ help: false, record: false, backfill: true, sync: false, exportHistory: false, intervalSeconds: 60 });
+    expect(parseArgs(["--backfill"])).toEqual({ help: false, record: false, backfill: true, sync: false, exportHistory: false, intervalSeconds: 300 });
     expect(() => parseArgs(["--backfill", "--record"])).toThrow();
     expect(() => parseArgs(["--backfill", "--interval", "30"])).toThrow();
     expect(() => parseArgs(["--interval", "30", "--backfill"])).toThrow();
   });
 
   test("parseArgs_supports_sync_and_export_and_rejects_conflicts", () => {
-    const none = { help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 };
+    const none = { help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 300 };
     expect(parseArgs(["--sync"])).toEqual({ ...none, sync: true });
     expect(parseArgs(["--export"])).toEqual({ ...none, exportHistory: true });
 

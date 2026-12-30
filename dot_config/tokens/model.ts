@@ -1,7 +1,7 @@
 import type { HarnessConfig, ModelConfig } from "../agent-launcher/select";
 import { MIN_HISTORICAL_SAMPLES, type BucketPace } from "./history";
 
-export const DEFAULT_INTERVAL_SECONDS = 60;
+export const DEFAULT_INTERVAL_SECONDS = 300;
 export const LOCAL_REFRESH_SECONDS = 5;
 
 export interface ParsedArgs {
