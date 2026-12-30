@@ -11,12 +11,11 @@ import {
 } from "./collectors/claude";
 import { createRefreshCoordinator, type CollectorContext } from "./collectors/registry";
 import {
+  createBunProcessRunner,
   createFetchHttpClient,
   type DayBounds,
   type FileEntry,
   type FileSystem,
-  type ProcessRequest,
-  type ProcessResult,
   type ProcessRunner,
 } from "./collectors/types";
 import {
@@ -109,50 +108,6 @@ function createRealFileSystem(): FileSystem {
       };
       await walk(dir);
       return results;
-    },
-  };
-}
-
-function createRealProcessRunner(activeChildren: Set<Bun.Subprocess>): ProcessRunner {
-  return {
-    async run(request: ProcessRequest): Promise<ProcessResult> {
-      const child = Bun.spawn([...request.argv], {
-        stdin: request.stdin !== undefined ? "pipe" : "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      activeChildren.add(child);
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Process may have already exited.
-        }
-      }, request.timeoutMs);
-
-      try {
-        if (request.stdin !== undefined && child.stdin) {
-          child.stdin.write(request.stdin);
-          child.stdin.end();
-        }
-        const [exitCode, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        return { exitCode, stdout, stderr, timedOut };
-      } finally {
-        clearTimeout(timer);
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Already exited.
-        }
-        await child.exited.catch(() => {});
-        activeChildren.delete(child);
-      }
     },
   };
 }
@@ -301,7 +256,7 @@ async function main(): Promise<void> {
 
   const activeChildren = new Set<Bun.Subprocess>();
   const shutdownController = new AbortController();
-  const runner = createRealProcessRunner(activeChildren);
+  const runner = createBunProcessRunner(activeChildren);
   const http = createFetchHttpClient(shutdownController.signal);
   const claudeCredentials = createClaudeCredentialStore(claudeConfigDir, fs, runner);
 

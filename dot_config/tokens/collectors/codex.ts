@@ -335,6 +335,17 @@ export async function collectCodexLocal(deps: {
   }
 }
 
+function isRateLimitsRpcResponseLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  try {
+    const msg: unknown = JSON.parse(trimmed);
+    return isRecord(msg) && msg.id === 2;
+  } catch {
+    return false;
+  }
+}
+
 function extractRpcResult(stdout: string): unknown {
   for (const rawLine of stdout.split("\n")) {
     const trimmed = rawLine.trim();
@@ -374,6 +385,7 @@ export async function collectCodex(
         argv: [harness.command, "app-server"],
         stdin: CODEX_RPC_STDIN,
         timeoutMs: CODEX_RPC_TIMEOUT_MS,
+        stopOnStdoutLine: isRateLimitsRpcResponseLine,
       })
       .then(result => ({ ok: true as const, result }))
       .catch(error => ({ ok: false as const, error })),

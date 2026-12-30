@@ -31,6 +31,7 @@ import {
   type CollectorContext,
 } from "../dot_config/tokens/collectors/registry";
 import {
+  createBunProcessRunner,
   createFetchHttpClient,
   type FileEntry,
   type FileSystem,
@@ -523,6 +524,11 @@ describe("codex collector", () => {
     expect(captured[0]?.stdin).toContain('"method":"initialize"');
     expect(captured[0]?.stdin).toContain('"method":"initialized"');
     expect(captured[0]?.stdin).toContain('"method":"account/rateLimits/read"');
+    expect(typeof captured[0]?.stopOnStdoutLine).toBe("function");
+    expect(captured[0]?.stopOnStdoutLine?.('{"id":1,"result":{}}')).toBe(false);
+    expect(captured[0]?.stopOnStdoutLine?.('{"method":"remoteControl/status/changed"}')).toBe(false);
+    expect(captured[0]?.stopOnStdoutLine?.('{"id":2,"result":{}}')).toBe(true);
+    expect(captured[0]?.stopOnStdoutLine?.('{"id":2,"error":{"message":"fail"}}')).toBe(true);
     expect(live.status).toBe("live");
     expect(live.source).toBe("live");
     expect(live.buckets.find(b => b.window === "5h")?.remainingPercent).toBe(75);
@@ -554,6 +560,43 @@ describe("codex collector", () => {
       dayBounds: fixedDayBounds,
     });
     expect(localOnly?.today.totalTokens).toBe(2_400);
+  });
+
+  test("createBunProcessRunner_keeps_stdin_open_until_stopOnStdoutLine_matches", async () => {
+    const active = new Set<Bun.Subprocess>();
+    const runner = createBunProcessRunner(active);
+    // Child exits immediately on stdin EOF (just like `codex app-server`), and only emits
+    // the id=2 JSON-RPC line asynchronously while stdin remains open.
+    const script = `
+      const reader = Bun.stdin.stream().getReader();
+      let eof = false;
+      (async () => {
+        while (!(await reader.read()).done) {}
+        eof = true;
+        process.exit(0);
+      })();
+      console.log(JSON.stringify({ id: 1, result: { ok: true } }));
+      await Bun.sleep(40);
+      if (!eof) {
+        console.log(JSON.stringify({ id: 2, result: { rateLimits: { primary: { usedPercent: 15 } } } }));
+      }
+      await Bun.sleep(5000);
+    `;
+    const res = await runner.run({
+      argv: [process.execPath, "-e", script],
+      stdin: '{"id":1}\n{"id":2}\n',
+      timeoutMs: 3_000,
+      stopOnStdoutLine: line => {
+        try {
+          return (JSON.parse(line) as { id?: unknown }).id === 2;
+        } catch {
+          return false;
+        }
+      },
+    });
+    expect(res.timedOut).toBe(false);
+    expect(res.stdout).toContain('"id":2');
+    expect(active.size).toBe(0);
   });
 });
 
