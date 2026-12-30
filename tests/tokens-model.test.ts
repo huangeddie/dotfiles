@@ -4,6 +4,7 @@ import type { BucketPace } from "../dot_config/tokens/history";
 import {
   DEFAULT_INTERVAL_SECONDS,
   LOCAL_REFRESH_SECONDS,
+  buildBulletRailCells,
   createInitialState,
   formatAge,
   formatCountdown,
@@ -83,14 +84,14 @@ describe("tokens model", () => {
   test("parseArgs_defaults_to_60s_interval_without_help", () => {
     expect(DEFAULT_INTERVAL_SECONDS).toBe(60);
     expect(LOCAL_REFRESH_SECONDS).toBe(5);
-    expect(parseArgs([])).toEqual({ help: false, record: false, intervalSeconds: 60 });
+    expect(parseArgs([])).toEqual({ help: false, record: false, backfill: false, intervalSeconds: 60 });
   });
 
   test("parseArgs_accepts_interval_and_help_and_rejects_invalid_values", () => {
-    expect(parseArgs(["--interval", "30"])).toEqual({ help: false, record: false, intervalSeconds: 30 });
-    expect(parseArgs(["--interval=15"])).toEqual({ help: false, record: false, intervalSeconds: 15 });
-    expect(parseArgs(["--help"])).toEqual({ help: true, record: false, intervalSeconds: 60 });
-    expect(parseArgs(["-h"])).toEqual({ help: true, record: false, intervalSeconds: 60 });
+    expect(parseArgs(["--interval", "30"])).toEqual({ help: false, record: false, backfill: false, intervalSeconds: 30 });
+    expect(parseArgs(["--interval=15"])).toEqual({ help: false, record: false, backfill: false, intervalSeconds: 15 });
+    expect(parseArgs(["--help"])).toEqual({ help: true, record: false, backfill: false, intervalSeconds: 60 });
+    expect(parseArgs(["-h"])).toEqual({ help: true, record: false, backfill: false, intervalSeconds: 60 });
     expect(() => parseArgs(["--interval"])).toThrow();
     expect(() => parseArgs(["--interval", "0"])).toThrow();
     expect(() => parseArgs(["--interval", "-5"])).toThrow();
@@ -101,65 +102,178 @@ describe("tokens model", () => {
   });
 
   test("parseArgs_supports_record_and_rejects_record_with_interval", () => {
-    expect(parseArgs(["--record"])).toEqual({ help: false, record: true, intervalSeconds: 60 });
+    expect(parseArgs(["--record"])).toEqual({ help: false, record: true, backfill: false, intervalSeconds: 60 });
     expect(() => parseArgs(["--record", "--interval", "30"])).toThrow();
     expect(() => parseArgs(["--interval", "30", "--record"])).toThrow();
   });
 
+  test("parseArgs_supports_backfill_and_rejects_conflicts_with_record_or_interval", () => {
+    expect(parseArgs(["--backfill"])).toEqual({ help: false, record: false, backfill: true, intervalSeconds: 60 });
+    expect(() => parseArgs(["--backfill", "--record"])).toThrow();
+    expect(() => parseArgs(["--backfill", "--interval", "30"])).toThrow();
+    expect(() => parseArgs(["--interval", "30", "--backfill"])).toThrow();
+  });
+
   test("formatPaceCompact_and_formatPaceDetail_render_under_over_neutral_and_cold_start", () => {
     const underMed: BucketPace = {
-      elapsedPercent: 50,
-      progressBin: 10,
+      elapsedPercent: 12,
+      progressBin: 2,
       currentUsedPercent: 50,
       baselineKind: "median",
-      baselinePercent: 70,
-      deltaPercent: -20,
+      baselinePercent: 74,
+      deltaPercent: -24,
       signal: "under",
-      sampleCount: 8,
-      historicalMedian: 70,
-      historicalMean: 68,
+      sampleCount: 9,
+      historicalMin: 6,
+      historicalP25: 57,
+      historicalMedian: 74,
+      historicalP75: 100,
+      historicalMax: 100,
+      historicalMean: 71,
     };
-    expect(formatPaceCompact(underMed, false)).toBe("▼ -20% med");
-    expect(formatPaceCompact(underMed, true)).toBe("▼-20%m");
+    expect(formatPaceCompact(underMed, false)).toBe("▼  50% / 74% med");
+    expect(formatPaceCompact(underMed, true)).toBe("▼ 50/74m");
     expect(formatPaceDetail("5h", underMed)).toBe(
-      "5h  50% elapsed · 50% used · med 70% · mean 68% (n=8)",
+      "5h  12% elapsed · p25 57 · med 74 · p75 100 · range 6–100 · mean 71 (n=9)",
     );
 
     const overMed: BucketPace = {
       ...underMed,
-      currentUsedPercent: 85,
-      deltaPercent: 15,
+      currentUsedPercent: 74,
+      baselinePercent: 60,
+      deltaPercent: 14,
       signal: "over",
+      historicalMedian: 60,
     };
-    expect(formatPaceCompact(overMed, false)).toBe("▲ +15% med");
-    expect(formatPaceCompact(overMed, true)).toBe("▲+15%m");
+    expect(formatPaceCompact(overMed, false)).toBe("▲  74% / 60% med");
+    expect(formatPaceCompact(overMed, true)).toBe("▲ 74/60m");
 
-    const neutralPace: BucketPace = {
-      elapsedPercent: 50,
-      progressBin: 10,
-      currentUsedPercent: 47,
-      baselineKind: "pace",
-      baselinePercent: 50,
-      deltaPercent: -3,
+    const neutralMed: BucketPace = {
+      ...underMed,
+      currentUsedPercent: 26,
+      baselinePercent: 28,
+      deltaPercent: -2,
       signal: "on-pace",
+      historicalMedian: 28,
+    };
+    expect(formatPaceCompact(neutralMed, false)).toBe("·  26% / 28% med");
+    expect(formatPaceCompact(neutralMed, true)).toBe("· 26/28m");
+
+    const coldPace: BucketPace = {
+      elapsedPercent: 92,
+      progressBin: 18,
+      currentUsedPercent: 22,
+      baselineKind: "pace",
+      baselinePercent: 92,
+      deltaPercent: -70,
+      signal: "under",
       sampleCount: 1,
+      historicalMin: 65,
+      historicalP25: 65,
       historicalMedian: 65,
+      historicalP75: 65,
+      historicalMax: 65,
       historicalMean: 65,
     };
-    expect(formatPaceCompact(neutralPace, false)).toBe("· -3% pace");
-    expect(formatPaceCompact(neutralPace, true)).toBe("·-3%p");
-    expect(formatPaceDetail("5h", { ...neutralPace, currentUsedPercent: 30 })).toBe(
-      "5h  50% elapsed · 30% used · pace 50% (n=1/3)",
+    expect(formatPaceCompact(coldPace, false)).toBe("▼  22% / 92% pace");
+    expect(formatPaceCompact(coldPace, true)).toBe("▼ 22/92p");
+    expect(formatPaceDetail("5h", coldPace)).toBe(
+      "5h  92% elapsed · 22% used · pace 92% (n=1/3)",
     );
+  });
 
-    const exactZeroMed: BucketPace = {
-      ...underMed,
-      currentUsedPercent: 70,
-      deltaPercent: 0,
-      signal: "on-pace",
+  test("buildBulletRailCells_aligns_used_iqr_median_and_pace_markers_and_handles_overshoot", () => {
+    const codex7d: BucketPace = {
+      elapsedPercent: 15,
+      progressBin: 3,
+      currentUsedPercent: 9,
+      baselineKind: "median",
+      baselinePercent: 27,
+      deltaPercent: -18,
+      signal: "under",
+      sampleCount: 4,
+      historicalMin: 8,
+      historicalP25: 18,
+      historicalMedian: 27,
+      historicalP75: 38,
+      historicalMax: 52,
+      historicalMean: 29,
     };
-    expect(formatPaceCompact(exactZeroMed, false)).toBe("· 0% med");
-    expect(formatPaceCompact(exactZeroMed, true)).toBe("·0%m");
+    const cells7d = buildBulletRailCells(9, codex7d, 25);
+    expect(cells7d).toHaveLength(25);
+    expect(cells7d[0]?.kind).toBe("used");
+    expect(cells7d[1]?.kind).toBe("used");
+    expect(cells7d[2]?.kind).toBe("empty");
+    expect(cells7d[6]).toEqual({ char: "◆", kind: "median", inIqr: true });
+    expect(cells7d[4]?.kind).toBe("iqr");
+    expect(cells7d[9]?.kind).toBe("iqr");
+    expect(cells7d[10]?.kind).toBe("empty");
+
+    // Claude 5h overshoot: used 74% > med 60% & p75 70%
+    const claude5h: BucketPace = {
+      elapsedPercent: 67,
+      progressBin: 13,
+      currentUsedPercent: 74,
+      baselineKind: "median",
+      baselinePercent: 60,
+      deltaPercent: 14,
+      signal: "over",
+      sampleCount: 6,
+      historicalMin: 35,
+      historicalP25: 48,
+      historicalMedian: 60,
+      historicalP75: 70,
+      historicalMax: 88,
+      historicalMean: 60,
+    };
+    const overshoot = buildBulletRailCells(74, claude5h, 25);
+    expect(overshoot).toHaveLength(25);
+    expect(overshoot[14]).toEqual({ char: "◆", kind: "median", inIqr: true });
+    expect(overshoot[12]).toEqual({ char: "━", kind: "used", inIqr: true });
+    expect(overshoot[16]).toEqual({ char: "━", kind: "used", inIqr: true });
+    expect(overshoot[17]?.kind).toBe("used");
+    expect(overshoot[19]?.kind).toBe("empty");
+
+    // Cold start linear pace at 92% -> Math.round(0.92 * 24) = 22
+    const coldPace: BucketPace = {
+      elapsedPercent: 92,
+      progressBin: 18,
+      currentUsedPercent: 22,
+      baselineKind: "pace",
+      baselinePercent: 92,
+      deltaPercent: -70,
+      signal: "under",
+      sampleCount: 0,
+      historicalMin: null,
+      historicalP25: null,
+      historicalMedian: null,
+      historicalP75: null,
+      historicalMax: null,
+      historicalMean: null,
+    };
+    const coldCells = buildBulletRailCells(22, coldPace, 25);
+    expect(coldCells).toHaveLength(25);
+    expect(coldCells[22]).toEqual({ char: "│", kind: "pace", inIqr: false });
+    expect(coldCells.some(c => c.kind === "iqr")).toBe(false);
+
+    // Boundary safety
+    expect(buildBulletRailCells(50, undefined, 0)).toEqual([]);
+    const capped = buildBulletRailCells(
+      100,
+      {
+        ...codex7d,
+        historicalP25: 100,
+        historicalMedian: 100,
+        historicalP75: 100,
+        baselinePercent: 100,
+      },
+      25,
+    );
+    expect(capped).toHaveLength(25);
+    expect(capped[24]?.char).toBe("◆");
+    const zeroUsed = buildBulletRailCells(0, undefined, 10);
+    expect(zeroUsed).toHaveLength(10);
+    expect(zeroUsed.every(c => c.kind === "empty")).toBe(true);
   });
 
   test("sanitizeTerminalText_strips_ansi_csi_osc_and_control_chars_and_truncates", () => {
@@ -209,9 +323,9 @@ describe("tokens model", () => {
     const now = 100_000;
     expect(formatAge(null, now)).toBe("—");
     expect(formatAge(98_000, now)).toBe("just now");
-    expect(formatAge(58_000, now)).toBe("42s");
-    expect(formatAge(100_000 - 180_000, now)).toBe("3m");
-    expect(formatAge(100_000 - 7_200_000, now)).toBe("2h");
+    expect(formatAge(58_000, now)).toBe("42s ago");
+    expect(formatAge(100_000 - 180_000, now)).toBe("3m ago");
+    expect(formatAge(100_000 - 7_200_000, now)).toBe("2h ago");
   });
 
   test("renderProgressBar_scales_and_clamps_to_width", () => {
@@ -422,7 +536,7 @@ describe("tokens model", () => {
     };
 
     const codexLines = formatHarnessLines(cachedCodex, false, false, 100, 10_000);
-    expect(codexLines[0]).toContain("cached 9s");
+    expect(codexLines[0]).toContain("cached 9s ago");
     expect(codexLines.some(line => line.includes("! live query failed"))).toBe(true);
   });
 
@@ -525,7 +639,11 @@ describe("tokens model", () => {
       deltaPercent: -20,
       signal: "under",
       sampleCount: 8,
+      historicalMin: 40,
+      historicalP25: 60,
       historicalMedian: 70,
+      historicalP75: 85,
+      historicalMax: 95,
       historicalMean: 68,
     };
 
@@ -608,7 +726,11 @@ describe("tokens model", () => {
       deltaPercent: -20,
       signal: "under",
       sampleCount: 8,
+      historicalMin: 40,
+      historicalP25: 60,
       historicalMedian: 70,
+      historicalP75: 85,
+      historicalMax: 95,
       historicalMean: 68,
     };
     const snap: HarnessSnapshot = {
@@ -629,12 +751,14 @@ describe("tokens model", () => {
     };
 
     const collapsed = formatHarnessLines(snap, false, false, 110, 10_000);
-    expect(collapsed.some(l => l.includes("▼ -20% med"))).toBe(true);
+    expect(collapsed.some(l => l.includes("▼  50% / 70% med"))).toBe(true);
 
     const expanded = formatHarnessLines(snap, true, true, 110, 10_000);
-    expect(expanded.some(l => l.includes("50% elapsed · 50% used · med 70% · mean 68% (n=8)"))).toBe(
-      true,
-    );
+    expect(
+      expanded.some(l =>
+        l.includes("50% elapsed · p25 60 · med 70 · p75 85 · range 40–95 · mean 68 (n=8)"),
+      ),
+    ).toBe(true);
   });
 
   test("formatHarnessLines_disambiguates_duplicate_pace_labels_across_multiple_groups", () => {
@@ -647,7 +771,11 @@ describe("tokens model", () => {
       deltaPercent: -25,
       signal: "under",
       sampleCount: 5,
+      historicalMin: 20,
+      historicalP25: 35,
       historicalMedian: 50,
+      historicalP75: 70,
+      historicalMax: 80,
       historicalMean: 48,
     };
     const thirdPartyPace: BucketPace = {
@@ -659,7 +787,11 @@ describe("tokens model", () => {
       deltaPercent: -40,
       signal: "under",
       sampleCount: 1,
+      historicalMin: 15,
+      historicalP25: 15,
       historicalMedian: 15,
+      historicalP75: 15,
+      historicalMax: 15,
       historicalMean: 15,
     };
     const agySnap: HarnessSnapshot = {

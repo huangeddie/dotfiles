@@ -7,6 +7,7 @@ export const LOCAL_REFRESH_SECONDS = 5;
 export interface ParsedArgs {
   help: boolean;
   record: boolean;
+  backfill: boolean;
   intervalSeconds: number;
 }
 
@@ -103,6 +104,7 @@ function parsePositiveInteger(raw: string, flag: string): number {
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   let help = false;
   let record = false;
+  let backfill = false;
   let intervalSet = false;
   let intervalSeconds = DEFAULT_INTERVAL_SECONDS;
   let endOfOptions = false;
@@ -120,6 +122,10 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       }
       if (arg === "--record") {
         record = true;
+        continue;
+      }
+      if (arg === "--backfill") {
+        backfill = true;
         continue;
       }
       if (arg === "--interval") {
@@ -144,11 +150,19 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     throw new Error(`unexpected argument: ${arg}`);
   }
 
-  if (record && intervalSet && !help) {
-    throw new Error("--record cannot be combined with --interval");
+  if (!help) {
+    if (record && backfill) {
+      throw new Error("--backfill cannot be combined with --record");
+    }
+    if (record && intervalSet) {
+      throw new Error("--record cannot be combined with --interval");
+    }
+    if (backfill && intervalSet) {
+      throw new Error("--backfill cannot be combined with --interval");
+    }
   }
 
-  return { help, record, intervalSeconds };
+  return { help, record, backfill, intervalSeconds };
 }
 
 const ANSI_OSC_PATTERN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -257,14 +271,14 @@ export function formatAge(timestampMs: number | null, nowMs: number): string {
     return "just now";
   }
   if (diffSeconds < 60) {
-    return `${diffSeconds}s`;
+    return `${diffSeconds}s ago`;
   }
   const minutes = Math.floor(diffSeconds / 60);
   if (minutes < 60) {
-    return `${minutes}m`;
+    return `${minutes}m ago`;
   }
   const hours = Math.floor(minutes / 60);
-  return `${hours}h`;
+  return `${hours}h ago`;
 }
 
 export function renderProgressBar(remainingPercent: number, width: number): string {
@@ -279,16 +293,75 @@ export function renderProgressBar(remainingPercent: number, width: number): stri
   return `${"█".repeat(filled)}${"░".repeat(safeWidth - filled)}`;
 }
 
+export type BulletCellKind = "used" | "iqr" | "median" | "pace" | "empty";
+
+export interface BulletRailCell {
+  char: "━" | "▓" | "◆" | "│" | "─";
+  kind: BulletCellKind;
+  inIqr: boolean;
+}
+
+function percentToCellIndex(percent: number, width: number): number {
+  if (width <= 1) return 0;
+  const clamped = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+  return Math.max(0, Math.min(width - 1, Math.round((clamped / 100) * (width - 1))));
+}
+
+export function buildBulletRailCells(
+  usedPercent: number,
+  pace: BucketPace | undefined,
+  width: number,
+): BulletRailCell[] {
+  const safeWidth = Math.max(0, Math.floor(width));
+  if (safeWidth === 0) {
+    return [];
+  }
+
+  const clampedUsed = Number.isFinite(usedPercent) ? Math.max(0, Math.min(100, usedPercent)) : 0;
+  const usedCells = Math.max(0, Math.min(safeWidth, Math.round((clampedUsed / 100) * safeWidth)));
+
+  const hasHistoricalBand =
+    pace !== undefined &&
+    pace.baselineKind === "median" &&
+    pace.historicalP25 !== null &&
+    pace.historicalP75 !== null &&
+    pace.historicalMedian !== null;
+
+  const iqrStart = hasHistoricalBand ? percentToCellIndex(pace.historicalP25!, safeWidth) : -1;
+  const iqrEnd = hasHistoricalBand ? percentToCellIndex(pace.historicalP75!, safeWidth) : -1;
+  const medianIdx = hasHistoricalBand ? percentToCellIndex(pace.historicalMedian!, safeWidth) : -1;
+  const paceIdx =
+    pace !== undefined && pace.baselineKind === "pace"
+      ? percentToCellIndex(pace.baselinePercent, safeWidth)
+      : -1;
+
+  const cells: BulletRailCell[] = [];
+  for (let i = 0; i < safeWidth; i++) {
+    const inIqr = hasHistoricalBand && i >= iqrStart && i <= iqrEnd;
+    if (hasHistoricalBand && i === medianIdx) {
+      cells.push({ char: "◆", kind: "median", inIqr });
+    } else if (!hasHistoricalBand && i === paceIdx) {
+      cells.push({ char: "│", kind: "pace", inIqr: false });
+    } else if (i < usedCells) {
+      cells.push({ char: "━", kind: "used", inIqr });
+    } else if (inIqr) {
+      cells.push({ char: "▓", kind: "iqr", inIqr: true });
+    } else {
+      cells.push({ char: "─", kind: "empty", inIqr: false });
+    }
+  }
+  return cells;
+}
+
 export function formatPaceCompact(pace: BucketPace, narrow: boolean): string {
   const glyph = pace.signal === "under" ? "▼" : pace.signal === "over" ? "▲" : "·";
-  const sign = pace.deltaPercent > 0 ? "+" : "";
-  const deltaText = `${sign}${pace.deltaPercent}%`;
   if (narrow) {
     const suffix = pace.baselineKind === "median" ? "m" : "p";
-    return `${glyph}${deltaText}${suffix}`;
+    return `${glyph} ${pace.currentUsedPercent}/${pace.baselinePercent}${suffix}`;
   }
+  const used = `${String(pace.currentUsedPercent).padStart(3)}%`;
   const label = pace.baselineKind === "median" ? "med" : "pace";
-  return `${glyph} ${deltaText} ${label}`;
+  return `${glyph} ${used} / ${pace.baselinePercent}% ${label}`;
 }
 
 export interface HistoryWarningState {
@@ -319,9 +392,16 @@ export function formatHistoryWarning(state: HistoryWarningState): string | null 
 
 export function formatPaceDetail(bucketLabel: string, pace: BucketPace): string {
   const label = sanitizeTerminalText(bucketLabel, 36);
-  if (pace.baselineKind === "median" && pace.historicalMedian !== null) {
-    const meanText = pace.historicalMean === null ? "—" : `${pace.historicalMean}%`;
-    return `${label}  ${pace.elapsedPercent}% elapsed · ${pace.currentUsedPercent}% used · med ${pace.historicalMedian}% · mean ${meanText} (n=${pace.sampleCount})`;
+  if (
+    pace.baselineKind === "median" &&
+    pace.historicalMedian !== null &&
+    pace.historicalP25 !== null &&
+    pace.historicalP75 !== null &&
+    pace.historicalMin !== null &&
+    pace.historicalMax !== null
+  ) {
+    const meanText = pace.historicalMean === null ? "—" : String(pace.historicalMean);
+    return `${label}  ${pace.elapsedPercent}% elapsed · p25 ${pace.historicalP25} · med ${pace.historicalMedian} · p75 ${pace.historicalP75} · range ${pace.historicalMin}–${pace.historicalMax} · mean ${meanText} (n=${pace.sampleCount})`;
   }
   return `${label}  ${pace.elapsedPercent}% elapsed · ${pace.currentUsedPercent}% used · pace ${pace.baselinePercent}% (n=${pace.sampleCount}/${MIN_HISTORICAL_SAMPLES})`;
 }
