@@ -16,6 +16,7 @@ import {
   resolveStateDir,
   selectAgent,
   shouldRecordSession,
+  triggerQuotaCheck,
   type HarnessConfig,
   type SelectorDeps,
   type SessionRecord,
@@ -1249,5 +1250,42 @@ describe("formatting, config path resolution, session store, and argv encoding",
     expect(encodeArgv(["agy", "--model", "gemini-4-neon-high", "-i", "line 1\nline 2"])).toBe(
       "agy\0--model\0gemini-4-neon-high\0-i\0line 1\nline 2\0",
     );
+  });
+
+  test("triggerQuotaCheck spawns tokens --record for the harness with 900s freshness and ignores missing or broken tokens", () => {
+    const calls: Array<{ command: string; args: string[] }> = [];
+    const triggered = triggerQuotaCheck("claude", {
+      which: cmd => (cmd === "tokens" ? "/usr/local/bin/tokens" : null),
+      spawn: (command, args) => {
+        calls.push({ command, args });
+      },
+    });
+    expect(triggered).toBe(true);
+    expect(calls).toEqual([
+      {
+        command: "/usr/local/bin/tokens",
+        args: ["--record", "--harness", "claude", "--if-older-than", "900"],
+      },
+    ]);
+
+    let spawnedWhenMissing = false;
+    expect(
+      triggerQuotaCheck("claude", {
+        which: () => null,
+        spawn: () => {
+          spawnedWhenMissing = true;
+        },
+      }),
+    ).toBe(false);
+    expect(spawnedWhenMissing).toBe(false);
+
+    expect(
+      triggerQuotaCheck("claude", {
+        which: () => "/usr/local/bin/tokens",
+        spawn: () => {
+          throw new Error("EACCES");
+        },
+      }),
+    ).toBe(false);
   });
 });

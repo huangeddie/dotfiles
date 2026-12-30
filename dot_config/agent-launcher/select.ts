@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -724,6 +725,36 @@ export function recordSession(
   }
 }
 
+export const DEFAULT_QUOTA_REFRESH_AGE_SECONDS = 900;
+
+export interface QuotaTriggerDeps {
+  which: (command: string) => string | null;
+  spawn: (command: string, args: string[]) => void;
+}
+
+export function triggerQuotaCheck(
+  harnessName: string,
+  deps: QuotaTriggerDeps,
+  maxAgeSeconds: number = DEFAULT_QUOTA_REFRESH_AGE_SECONDS,
+): boolean {
+  const tokensPath = deps.which("tokens");
+  if (tokensPath === null) {
+    return false;
+  }
+  try {
+    deps.spawn(tokensPath, [
+      "--record",
+      "--harness",
+      harnessName,
+      "--if-older-than",
+      String(maxAgeSeconds),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function encodeArgv(argv: string[]): string {
   return argv.map(token => `${token}\0`).join("");
 }
@@ -786,6 +817,15 @@ if (import.meta.main) {
       }
       recordSession(sessionStore, record);
     }
+
+    triggerQuotaCheck(selection.harness.name, {
+      which: command => Bun.which(command),
+      spawn: (command, args) => {
+        const child = spawn(command, args, { detached: true, stdio: "ignore" });
+        child.on("error", () => {});
+        child.unref();
+      },
+    });
 
     process.stderr.write(`${formatLaunchNotice(selection)}\n`);
     const encoded = encodeArgv(selection.argv);
