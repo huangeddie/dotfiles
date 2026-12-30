@@ -3,10 +3,12 @@ set -eu
 app="${XDG_CONFIG_HOME:-$HOME/.config}/tokens"
 command -v bun >/dev/null 2>&1 || { echo 'tokens requires bun >=1.4.0' >&2; exit 1; }
 [ -f "$app/main.ts" ] || { echo 'tokens app is missing; apply its chezmoi files.' >&2; exit 1; }
-# Help does not need OpenTUI or a terminal. main.ts still validates the arguments.
+# Help and headless --record do not need OpenTUI or a terminal. main.ts still validates the arguments.
 for arg do
   [ "$arg" != '--' ] || break
-  if [ "$arg" = '--help' ] || [ "$arg" = '-h' ]; then exec bun --no-install "$app/main.ts" "$@"; fi
+  if [ "$arg" = '--help' ] || [ "$arg" = '-h' ] || [ "$arg" = '--record' ]; then
+    exec bun --no-install "$app/main.ts" "$@"
+  fi
 done
 [ -d "$app/node_modules/@opentui/core" ] || {
   echo 'tokens dependencies are missing; apply the chezmoi dependency installer.' >&2

@@ -50,6 +50,28 @@ live upstream source:
   and shell echo restore cleanly with zero lingering `agy` or `codex app-server`
   child processes.
 
+## Historical Recording and Pace Comparison
+
+- Run `tokens --record` in a non-interactive shell (`tokens --record </dev/null`):
+  confirm it prints one summary line per configured harness, exits 0, and
+  creates `${XDG_STATE_HOME:-$HOME/.local/state}/tokens/history.sqlite` (or the
+  path in `TOKENS_HISTORY_DB`).
+- Inspect the SQLite tables (`quota_windows` and `quota_bin_samples`) after
+  running `tokens` across multiple polls in the same window: confirm only one
+  `quota_windows` row exists per active window episode and at most one sample
+  per `(window_id, progress_bin)`, and that 0%-used idle buckets do not create
+  rows.
+- During cold start (`n < 3` prior active windows in the current 5% bin), confirm
+  bars show linear pace (`pace`) and expanding a harness (`Enter`) shows
+  `n=<k>/3`.
+- Once `>= 3` prior active windows exist in the current bin (or using a seeded
+  temporary `TOKENS_HISTORY_DB`), confirm bars switch to `med` (`▼` under median,
+  `▲` over median, `·` within `±5%`) and expanded details show `elapsed%`,
+  `used%`, `med`, `mean`, and `n`.
+- Point `TOKENS_HISTORY_DB` at an unwritable path (e.g., `/dev/null/bad.sqlite`)
+  and launch `tokens`: confirm the TUI still opens, displays `! history:` in the
+  header, and continues showing linear pace fallback.
+
 ## Cross-Platform Verification
 
 - Verify separately on Linux (`~/.claude/.credentials.json`) and macOS (Keychain

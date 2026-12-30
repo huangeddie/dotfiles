@@ -20,20 +20,30 @@ import {
   type ProcessRunner,
 } from "./collectors/types";
 import {
+  computePaceComparison,
+  computeWindowProgress,
+  createSqliteHistoryStore,
+  resolveHistoryDbPath,
+  type BucketPace,
+  type HistoryStore,
+} from "./history";
+import {
   DEFAULT_INTERVAL_SECONDS,
   LOCAL_REFRESH_SECONDS,
   createInitialState,
   parseArgs,
   sanitizeTerminalText,
+  type HarnessSnapshot,
 } from "./model";
 
-const HELP = `Usage: tokens [--interval SECONDS] [--help]
+const HELP = `Usage: tokens [--interval SECONDS] [--record] [--help]
 
 Live terminal dashboard for quota capacity and local token usage across the
 harnesses configured for \`a\` (~/.config/agent-launcher/config.toml).
 
 Options:
   --interval SECONDS  Remote quota poll interval in seconds (default: ${DEFAULT_INTERVAL_SECONDS})
+  --record            Poll once without opening the TUI and record live quota history
   -h, --help          Show help without opening the terminal UI
 
 Keys:
@@ -45,6 +55,7 @@ Keys:
 
 Environment:
   AGENT_LAUNCHER_CONFIG  Override agent-launcher config.toml path
+  TOKENS_HISTORY_DB      Override SQLite history path (default: $XDG_STATE_HOME/tokens/history.sqlite)
   CLAUDE_CONFIG_DIR      Override ~/.claude directory
   CODEX_HOME             Override ~/.codex directory`;
 
@@ -181,6 +192,96 @@ function findAvailableHarnesses(harnesses: readonly HarnessConfig[]): Set<string
   return available;
 }
 
+function openHistoryStoreSafe(dbPath: string): { store: HistoryStore | null; warning: string | null } {
+  try {
+    return { store: createSqliteHistoryStore(dbPath), warning: null };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { store: null, warning: sanitizeTerminalText(detail, 160) || "could not open history database" };
+  }
+}
+
+function computeLinearPaces(snapshot: HarnessSnapshot, nowMs: number): Record<string, BucketPace> {
+  const paces: Record<string, BucketPace> = {};
+  for (const bucket of snapshot.buckets) {
+    const pace = computePaceComparison(bucket, nowMs, []);
+    if (pace !== null) {
+      paces[bucket.id] = pace;
+    }
+  }
+  return paces;
+}
+
+function computeSnapshotPaces(
+  snapshot: HarnessSnapshot,
+  store: HistoryStore | null,
+  nowMs: number,
+): { paces: Record<string, BucketPace>; warning: string | null } {
+  if (snapshot.buckets.length === 0) {
+    return { paces: {}, warning: null };
+  }
+  if (!store) {
+    return { paces: computeLinearPaces(snapshot, nowMs), warning: null };
+  }
+  try {
+    return { paces: store.computePaces(snapshot.name, snapshot.buckets, nowMs), warning: null };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      paces: computeLinearPaces(snapshot, nowMs),
+      warning: sanitizeTerminalText(detail, 160) || "history query failed",
+    };
+  }
+}
+
+function formatRecordSummary(snapshot: HarnessSnapshot): string {
+  const parts = snapshot.buckets
+    .filter(b => b.primary !== false)
+    .map(b => `${sanitizeTerminalText(b.label, 12)}=${b.remainingPercent}%`);
+  const detail =
+    parts.length > 0
+      ? parts.join(" ")
+      : snapshot.error
+        ? sanitizeTerminalText(snapshot.error, 120)
+        : "—";
+  return `${sanitizeTerminalText(snapshot.name, 32)}\t${snapshot.status}\t${detail}`;
+}
+
+async function runRecordOnce(
+  harnesses: readonly HarnessConfig[],
+  ctx: CollectorContext,
+  dbPath: string,
+): Promise<void> {
+  const store = createSqliteHistoryStore(dbPath);
+  const coordinator = createRefreshCoordinator(ctx);
+  const results = new Map<string, HarnessSnapshot>();
+  try {
+    await coordinator.refreshAll(harnesses, snapshot => {
+      results.set(snapshot.name, snapshot);
+      store.recordLiveSnapshot(snapshot, ctx.now());
+    });
+  } finally {
+    store.close();
+  }
+
+  let supportedAvailable = 0;
+  let succeeded = 0;
+  for (const harness of harnesses) {
+    const snap = results.get(harness.name);
+    if (!snap) continue;
+    console.log(formatRecordSummary(snap));
+    if (snap.status !== "missing" && snap.status !== "unsupported") {
+      supportedAvailable++;
+      if (snap.status === "live" || snap.status === "cached") {
+        succeeded++;
+      }
+    }
+  }
+  if (supportedAvailable > 0 && succeeded === 0) {
+    process.exitCode = 1;
+  }
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(Bun.argv.slice(2));
   if (options.help) {
@@ -188,12 +289,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new Error("tokens needs an interactive terminal on both stdin and stdout; run it from a TTY.");
-  }
-
   const home = homedir();
   const configPath = resolveConfigPath(process.env, home);
+  const historyDbPath = resolveHistoryDbPath(process.env, home);
   let currentHarnesses = readHarnessesFromConfig(configPath);
   const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
   const codexHome = process.env.CODEX_HOME?.trim() || join(home, ".codex");
@@ -216,7 +314,45 @@ async function main(): Promise<void> {
     now: () => Date.now(),
     dayBounds: localDayBounds,
   };
+
+  if (options.record) {
+    const abortChildren = () => {
+      shutdownController.abort();
+      for (const child of activeChildren) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore already-exited subprocesses.
+        }
+      }
+    };
+    const onSigint = () => {
+      process.exitCode = 130;
+      abortChildren();
+    };
+    const onSigterm = () => {
+      process.exitCode = 143;
+      abortChildren();
+    };
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+    try {
+      await runRecordOnce(currentHarnesses, ctx, historyDbPath);
+    } finally {
+      abortChildren();
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+    }
+    return;
+  }
+
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error("tokens needs an interactive terminal on both stdin and stdout; run it from a TTY.");
+  }
+
   const coordinator = createRefreshCoordinator(ctx);
+  const openedHistory = openHistoryStoreSafe(historyDbPath);
+  const historyStore = openedHistory.store;
 
   let renderer: CliRenderer | undefined;
   let cleanupUi: (() => void) | undefined;
@@ -287,6 +423,9 @@ async function main(): Promise<void> {
       findAvailableHarnesses(currentHarnesses),
       Date.now(),
     );
+    if (openedHistory.warning) {
+      initialState.historyWarning = openedHistory.warning;
+    }
 
     let triggerRemoteRefresh!: () => void;
     const controller = mountDashboard(renderer, initialState, {
@@ -314,9 +453,28 @@ async function main(): Promise<void> {
       void coordinator.refreshAll(
         currentHarnesses,
         snapshot => {
-          if (!finished) {
-            controller.dispatch({ type: "refreshResult", snapshot });
+          if (finished) return;
+          const nowMs = Date.now();
+          let writeWarning: string | null = null;
+          if (historyStore) {
+            try {
+              historyStore.recordLiveSnapshot(snapshot, nowMs);
+            } catch (error) {
+              const detail = error instanceof Error ? error.message : String(error);
+              writeWarning = sanitizeTerminalText(detail, 160) || "history write failed";
+            }
           }
+          const { paces, warning: readWarning } = computeSnapshotPaces(snapshot, historyStore, nowMs);
+          const historyWarning = writeWarning ?? readWarning;
+          if (historyWarning !== null) {
+            controller.dispatch({ type: "historyWarning", message: historyWarning });
+          } else if (historyStore !== null && controller.getState().historyWarning !== null) {
+            controller.dispatch({ type: "historyWarning", message: null });
+          }
+          controller.dispatch({
+            type: "refreshResult",
+            snapshot: { ...snapshot, paces },
+          });
         },
         harnessName => {
           if (!finished) {
@@ -328,6 +486,28 @@ async function main(): Promise<void> {
 
     const triggerLocalRefresh = () => {
       if (finished) return;
+      const nowMs = Date.now();
+      for (const harness of controller.getState().harnesses) {
+        if (harness.buckets.length === 0) continue;
+        const currentPaces = harness.paces ?? {};
+        const needsUpdate = harness.buckets.some(bucket => {
+          const progress = computeWindowProgress(bucket, nowMs);
+          const prevPace = currentPaces[bucket.id];
+          if (progress === null) return prevPace !== undefined;
+          return (
+            prevPace === undefined ||
+            prevPace.progressBin !== progress.progressBin ||
+            prevPace.elapsedPercent !== progress.elapsedPercent
+          );
+        });
+        if (needsUpdate) {
+          const { paces, warning } = computeSnapshotPaces(harness, historyStore, nowMs);
+          if (warning !== null) {
+            controller.dispatch({ type: "historyWarning", message: warning });
+          }
+          controller.dispatch({ type: "pacesUpdate", harnessName: harness.name, paces });
+        }
+      }
       void coordinator.refreshLocal(currentHarnesses, (harnessName, localTokens) => {
         if (!finished) {
           controller.dispatch({ type: "localTokensResult", harnessName, localTokens, nowMs: Date.now() });
@@ -352,6 +532,11 @@ async function main(): Promise<void> {
   } finally {
     for (const timer of intervals) {
       clearInterval(timer);
+    }
+    try {
+      historyStore?.close();
+    } catch {
+      // Ignore close failures during shutdown.
     }
     try {
       cleanupUi?.();
