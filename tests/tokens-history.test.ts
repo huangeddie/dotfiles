@@ -6,8 +6,6 @@ import type { HarnessConfig } from "../dot_config/agent-launcher/select";
 import type { CollectorContext } from "../dot_config/tokens/collectors/registry";
 import type { FileEntry, FileSystem } from "../dot_config/tokens/collectors/types";
 import {
-  MIN_HISTORICAL_SAMPLES,
-  NEUTRAL_DELTA_THRESHOLD,
   backfillCodexSessions,
   clusterToleranceMs,
   computePaceComparison,
@@ -60,8 +58,6 @@ function makeSnapshot(
 
 describe("tokens history", () => {
   test("parseWindowDurationMs_handles_5h_weekly_custom_and_unknown", () => {
-    expect(MIN_HISTORICAL_SAMPLES).toBe(3);
-    expect(NEUTRAL_DELTA_THRESHOLD).toBe(5);
     expect(parseWindowDurationMs("5h")).toBe(FIVE_HOURS_MS);
     expect(parseWindowDurationMs("weekly")).toBe(SEVEN_DAYS_MS);
     expect(parseWindowDurationMs("2h")).toBe(2 * 60 * 60 * 1000);

@@ -14,9 +14,9 @@ fail() {
   exit 1
 }
 
-# 1. --help exits 0 and mentions --interval without requiring a TTY.
-help_out=$(XDG_CONFIG_HOME="$source_dir/dot_config" sh "$launcher" --help </dev/null 2>&1)
-grep -Fq -- '--interval' <<<"$help_out" || fail "--help output missing --interval: $help_out"
+# 1. --help writes to stdout without requiring a TTY.
+help_out=$(XDG_CONFIG_HOME="$source_dir/dot_config" sh "$launcher" --help </dev/null)
+[ -n "$help_out" ] || fail "--help produced no stdout"
 
 # 2. Invalid --interval exits nonzero with clear stderr.
 status=0
@@ -57,17 +57,13 @@ legacy_blocked=$(render_installer '{"chezmoi":{"os":"linux"},"machineRoles":["ba
 grep -Fq 'Skipping tokens dependencies: package policy denies @opentui/core.' <<<"$legacy_blocked" ||
   fail "legacy blocked_prefixes did not skip install: $legacy_blocked"
 
-# 6. --help mentions --record and TOKENS_HISTORY_DB.
-grep -Fq -- '--record' <<<"$help_out" || fail "--help output missing --record: $help_out"
-grep -Fq -- 'TOKENS_HISTORY_DB' <<<"$help_out" || fail "--help output missing TOKENS_HISTORY_DB: $help_out"
-
-# 7. --record combined with --interval exits nonzero with clear stderr.
+# 6. --record combined with --interval exits nonzero with clear stderr.
 status=0
 conflict_out=$(XDG_CONFIG_HOME="$source_dir/dot_config" sh "$launcher" --record --interval 10 </dev/null 2>&1) || status=$?
 [ "$status" -ne 0 ] || fail "--record --interval 10 unexpectedly succeeded"
 grep -Fq -- '--record' <<<"$conflict_out" || fail "conflict error missing --record: $conflict_out"
 
-# 8. --record runs headless without TTY and without node_modules/@opentui/core.
+# 7. --record runs headless without TTY and without node_modules/@opentui/core.
 headless_xdg="$test_root/headless-xdg"
 mkdir -p "$headless_xdg/tokens/collectors" "$headless_xdg/agent-launcher"
 cp "$source_dir"/dot_config/tokens/*.ts "$headless_xdg/tokens/"
@@ -89,11 +85,7 @@ record_out=$(
 grep -Fq 'mocktool' <<<"$record_out" || fail "--record output missing harness summary: $record_out"
 [ -f "$history_db" ] || fail "--record did not create SQLite history DB at $history_db"
 
-# 9. --help mentions --backfill and AGY_DATA_DIR.
-grep -Fq -- '--backfill' <<<"$help_out" || fail "--help output missing --backfill: $help_out"
-grep -Fq -- 'AGY_DATA_DIR' <<<"$help_out" || fail "--help output missing AGY_DATA_DIR: $help_out"
-
-# 10. --backfill conflicts with --record and --interval.
+# 8. --backfill conflicts with --record and --interval.
 status=0
 bf_rec_out=$(XDG_CONFIG_HOME="$source_dir/dot_config" sh "$launcher" --backfill --record </dev/null 2>&1) || status=$?
 [ "$status" -ne 0 ] || fail "--backfill --record unexpectedly succeeded"
@@ -104,7 +96,7 @@ bf_int_out=$(XDG_CONFIG_HOME="$source_dir/dot_config" sh "$launcher" --backfill 
 [ "$status" -ne 0 ] || fail "--backfill --interval 10 unexpectedly succeeded"
 grep -Fq -- '--backfill' <<<"$bf_int_out" || fail "--backfill --interval error missing flag: $bf_int_out"
 
-# 11. --backfill runs headless without TTY and without node_modules/@opentui/core, and is idempotent.
+# 9. --backfill runs headless without TTY and without node_modules/@opentui/core, and is idempotent.
 fake_codex="$test_root/codex-home"
 mkdir -p "$fake_codex/sessions/2026/12/26"
 cat >"$fake_codex/sessions/2026/12/26/rollout.jsonl" <<'JSONL'

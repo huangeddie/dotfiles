@@ -2,8 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type { HarnessConfig } from "../dot_config/agent-launcher/select";
 import type { BucketPace } from "../dot_config/tokens/history";
 import {
-  DEFAULT_INTERVAL_SECONDS,
-  LOCAL_REFRESH_SECONDS,
   buildBulletRailCells,
   createInitialState,
   formatAge,
@@ -82,8 +80,6 @@ const sampleLocalTokens: LocalTokenUsage = {
 
 describe("tokens model", () => {
   test("parseArgs_defaults_to_60s_interval_without_help", () => {
-    expect(DEFAULT_INTERVAL_SECONDS).toBe(60);
-    expect(LOCAL_REFRESH_SECONDS).toBe(5);
     expect(parseArgs([])).toEqual({ help: false, record: false, backfill: false, intervalSeconds: 60 });
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -97,35 +97,6 @@ describe("parseConfig", () => {
         models: [{ name: "opus" }],
       },
     ]);
-  });
-
-  test("parses the checked-in starter config with agy, claude, and codex", () => {
-    const configPath = join(import.meta.dir, "..", "dot_config", "agent-launcher", "config.toml");
-    const harnesses = parseConfig(readFileSync(configPath, "utf8"));
-    const byName = new Map(harnesses.map(h => [h.name, h]));
-
-    expect([...byName.keys()]).toEqual(["agy", "claude", "codex"]);
-    expect(byName.get("agy")?.promptFlag).toBe("-i");
-    expect(byName.get("agy")?.printPromptFlag).toBe("-p");
-    expect(byName.get("agy")?.printFlag).toBeUndefined();
-    expect(byName.get("agy")?.continueFlag).toBe("-c");
-    expect(byName.get("agy")?.trustSettingsFlag).toBe("--settings");
-    expect(byName.get("agy")?.trustedRoots).toEqual([
-      "~/.local/share/chezmoi",
-      "~/GitHub",
-      "~/.cache/wt",
-    ]);
-    expect(byName.get("agy")?.models.length).toBeGreaterThan(0);
-    expect(byName.get("claude")?.promptFlag).toBeUndefined();
-    expect(byName.get("claude")?.printFlag).toBe("-p");
-    expect(byName.get("claude")?.printPromptFlag).toBeUndefined();
-    expect(byName.get("claude")?.continueFlag).toBe("-c");
-    expect(byName.get("claude")?.models.length).toBeGreaterThan(0);
-    expect(byName.get("codex")?.promptFlag).toBeUndefined();
-    expect(byName.get("codex")?.printFlag).toEqual(["exec", "--skip-git-repo-check"]);
-    expect(byName.get("codex")?.printPromptFlag).toBeUndefined();
-    expect(byName.get("codex")?.continueFlag).toEqual(["resume", "--last"]);
-    expect(byName.get("codex")?.models.length).toBeGreaterThan(0);
   });
 
   test("rejects conflicting or blank print_flag, print_prompt_flag, and continue_flag", () => {

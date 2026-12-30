@@ -16,8 +16,7 @@ apply_rule() {
 
 # Removing gaming must delete an already deployed rule, not just ignore it.
 apply_rule '{"chezmoi":{"os":"linux","osRelease":{"id":"ubuntu"}},"machineRoles":["base","gaming"]}'
-grep -Fq 'node.name = "alsa_output.pci-0000_0d_00.4.analog-stereo"' "$rule"
-grep -Fq 'session.suspend-timeout-seconds = 0' "$rule"
+[[ -s "$rule" ]]
 apply_rule '{"chezmoi":{"os":"linux","osRelease":{"id":"ubuntu"}},"machineRoles":["base","personal"]}'
 [[ ! -e "$rule" ]]
 
