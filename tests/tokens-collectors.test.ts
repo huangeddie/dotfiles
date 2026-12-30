@@ -8,7 +8,31 @@ import {
   parseCodexRateLimits,
   parseCodexSessionLines,
 } from "../dot_config/tokens/collectors/codex";
-import type { FileEntry, FileSystem, ProcessRequest, ProcessResult, ProcessRunner } from "../dot_config/tokens/collectors/types";
+import {
+  CLAUDE_HTTP_TIMEOUT_MS,
+  CLAUDE_USAGE_URL,
+  collectClaude,
+  collectClaudeLocal,
+  parseClaudeCredentialsJson,
+  parseClaudeOAuthUsage,
+  parseClaudeProjectLines,
+  type ClaudeCredentialStore,
+} from "../dot_config/tokens/collectors/claude";
+import {
+  collectHarness,
+  createRefreshCoordinator,
+  resolveCollectorKind,
+  type CollectorContext,
+} from "../dot_config/tokens/collectors/registry";
+import type {
+  FileEntry,
+  FileSystem,
+  HttpClient,
+  HttpResponse,
+  ProcessRequest,
+  ProcessResult,
+  ProcessRunner,
+} from "../dot_config/tokens/collectors/types";
 
 const agyHarness: HarnessConfig = {
   name: "agy",
@@ -392,5 +416,390 @@ describe("codex collector", () => {
       dayBounds: fixedDayBounds,
     });
     expect(localOnly?.today.totalTokens).toBe(2_400);
+  });
+});
+
+const claudeHarness: HarnessConfig = {
+  name: "claude",
+  command: "claude",
+  modelFlag: "--model",
+  effortFlag: "--effort",
+  models: [{ name: "opus", effort: "high" }],
+};
+
+describe("claude collector", () => {
+  test("parseClaudeOAuthUsage_maps_five_hour_seven_day_model_buckets_and_skips_nulls", () => {
+    const parsed = parseClaudeOAuthUsage({
+      five_hour: { utilization: 37.0, resets_at: "2026-12-30T04:59:59Z" },
+      seven_day: { utilization: 26.0, resets_at: "2027-01-05T14:59:59Z" },
+      seven_day_opus: null,
+      seven_day_sonnet: { utilization: 1.0, resets_at: "2027-01-06T20:59:59Z" },
+      extra_usage: {
+        is_enabled: true,
+        used_credits: 4.5,
+        monthly_limit: 50,
+        utilization: 9,
+      },
+    });
+
+    expect(parsed.buckets).toEqual([
+      {
+        id: "five_hour",
+        group: "Claude",
+        label: "5h",
+        window: "5h",
+        remainingPercent: 63,
+        resetAt: "2026-12-30T04:59:59Z",
+        primary: true,
+      },
+      {
+        id: "seven_day",
+        group: "Claude",
+        label: "7d",
+        window: "weekly",
+        remainingPercent: 74,
+        resetAt: "2027-01-05T14:59:59Z",
+        primary: true,
+      },
+      {
+        id: "seven_day_sonnet",
+        group: "Claude",
+        label: "7d sonnet",
+        window: "weekly",
+        remainingPercent: 99,
+        resetAt: "2027-01-06T20:59:59Z",
+        primary: false,
+      },
+    ]);
+    expect(parsed.extraUsage).toBe("4.50 / 50.00 (9%)");
+  });
+
+  test("parseClaudeProjectLines_deduplicates_streaming_message_ids_filters_today_and_skips_corrupt_lines", () => {
+    const lines = [
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-29T23:50:00Z",
+        requestId: "req_old",
+        message: {
+          id: "msg_old",
+          model: "claude-opus-5-6",
+          usage: {
+            input_tokens: 9_000,
+            cache_read_input_tokens: 90_000,
+            cache_creation_input_tokens: 0,
+            output_tokens: 500,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        timestamp: "2026-12-30T01:00:00Z",
+        message: { role: "user", content: "hello" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-30T01:00:01Z",
+        requestId: "req_1",
+        message: {
+          id: "msg_1",
+          model: "claude-opus-5-6",
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 2_000,
+            cache_creation_input_tokens: 300,
+            output_tokens: 10,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-30T01:00:04Z",
+        requestId: "req_1",
+        message: {
+          id: "msg_1",
+          model: "claude-opus-5-6",
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 2_000,
+            cache_creation_input_tokens: 300,
+            output_tokens: 250,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-30T01:05:00Z",
+        requestId: "req_2",
+        message: {
+          id: "msg_2",
+          model: "claude-haiku-5-5",
+          usage: {
+            input_tokens: 50,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            output_tokens: 40,
+          },
+        },
+      }),
+      '{"type":"assistant","timestamp":"2026-12-30T01:06:00Z","message":{"truncated',
+    ];
+
+    const usage = parseClaudeProjectLines(lines, dayStart, dayEnd);
+    expect(usage.today).toEqual({
+      inputTokens: 150,
+      cachedInputTokens: 2_000,
+      cacheWriteTokens: 300,
+      outputTokens: 290,
+      totalTokens: 2_740,
+    });
+    expect(usage.byModel).toEqual([
+      {
+        model: "claude-opus-5-6",
+        inputTokens: 100,
+        cachedInputTokens: 2_000,
+        cacheWriteTokens: 300,
+        outputTokens: 250,
+        totalTokens: 2_650,
+      },
+      {
+        model: "claude-haiku-5-5",
+        inputTokens: 50,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 40,
+        totalTokens: 90,
+      },
+    ]);
+  });
+
+  test("collectClaude_sends_oauth_beta_header_and_never_leaks_bearer_token_on_error", async () => {
+    const secretToken = "sk-ant-oat01-SUPER-SECRET-TOKEN-999";
+    const parsedCred = parseClaudeCredentialsJson(
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: secretToken,
+          expiresAt: Date.parse("2026-12-31T00:00:00Z"),
+          subscriptionType: "max",
+        },
+      }),
+    );
+    expect(parsedCred).toEqual({
+      accessToken: secretToken,
+      expiresAtMs: Date.parse("2026-12-31T00:00:00Z"),
+      subscriptionType: "max",
+    });
+
+    const projectFile = "/home/test/.claude/projects/repo/session.jsonl";
+    const fs = makeFakeFs({
+      [projectFile]: {
+        mtimeMs: Date.parse("2026-12-30T01:00:00Z"),
+        content: JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-30T01:00:00Z",
+          message: {
+            id: "msg_a",
+            model: "claude-opus-5-6",
+            usage: { input_tokens: 10, cache_read_input_tokens: 90, cache_creation_input_tokens: 0, output_tokens: 50 },
+          },
+        }),
+      },
+    });
+
+    const credStore: ClaudeCredentialStore = { async read() { return parsedCred; } };
+    const seenRequests: Array<{ url: string; headers: Record<string, string>; timeoutMs: number }> = [];
+    const okHttp: HttpClient = {
+      async get(url, headers, timeoutMs): Promise<HttpResponse> {
+        seenRequests.push({ url, headers, timeoutMs });
+        return {
+          status: 200,
+          ok: true,
+          body: JSON.stringify({
+            five_hour: { utilization: 20, resets_at: "2026-12-30T06:00:00Z" },
+            seven_day: { utilization: 10, resets_at: "2027-01-05T00:00:00Z" },
+          }),
+        };
+      },
+    };
+
+    const live = await collectClaude(claudeHarness, {
+      http: okHttp,
+      credentials: credStore,
+      fs,
+      claudeConfigDir: "/home/test/.claude",
+      now: () => Date.parse("2026-12-30T02:00:00Z"),
+      dayBounds: fixedDayBounds,
+    });
+    expect(seenRequests[0]).toEqual({
+      url: CLAUDE_USAGE_URL,
+      headers: {
+        Authorization: `Bearer ${secretToken}`,
+        "anthropic-beta": "oauth-2025-04-20",
+      },
+      timeoutMs: CLAUDE_HTTP_TIMEOUT_MS,
+    });
+    expect(live.status).toBe("live");
+    expect(live.plan).toBe("max");
+    expect(live.buckets[0]?.remainingPercent).toBe(80);
+    expect(live.localTokens?.today.totalTokens).toBe(150);
+
+    // Error echoing secret token must be redacted
+    const leakyHttp: HttpClient = {
+      async get(): Promise<HttpResponse> {
+        return {
+          status: 401,
+          ok: false,
+          body: `Unauthorized for token ${secretToken} in header`,
+        };
+      },
+    };
+    const errSnap = await collectClaude(claudeHarness, {
+      http: leakyHttp,
+      credentials: credStore,
+      fs,
+      claudeConfigDir: "/home/test/.claude",
+      now: () => Date.parse("2026-12-30T02:00:00Z"),
+      dayBounds: fixedDayBounds,
+    });
+    expect(errSnap.status).toBe("error");
+    expect(errSnap.error).not.toContain(secretToken);
+    expect(errSnap.localTokens?.today.totalTokens).toBe(150);
+
+    // Missing credentials with local tokens -> cached with clear reason
+    const missingCreds: ClaudeCredentialStore = { async read() { return null; } };
+    const noCredSnap = await collectClaude(claudeHarness, {
+      http: okHttp,
+      credentials: missingCreds,
+      fs,
+      claudeConfigDir: "/home/test/.claude",
+      now: () => Date.parse("2026-12-30T02:00:00Z"),
+      dayBounds: fixedDayBounds,
+    });
+    expect(noCredSnap.status).toBe("cached");
+    expect(noCredSnap.error).toContain("credentials missing");
+    expect(noCredSnap.localTokens?.today.totalTokens).toBe(150);
+
+    // Expired credentials without local tokens -> error
+    const expiredCreds: ClaudeCredentialStore = {
+      async read() {
+        return { accessToken: secretToken, expiresAtMs: Date.parse("2026-12-29T00:00:00Z"), subscriptionType: "max" };
+      },
+    };
+    const expiredSnap = await collectClaude(claudeHarness, {
+      http: okHttp,
+      credentials: expiredCreds,
+      fs: makeFakeFs({}),
+      claudeConfigDir: "/home/test/.claude",
+      now: () => Date.parse("2026-12-30T02:00:00Z"),
+      dayBounds: fixedDayBounds,
+    });
+    expect(expiredSnap.status).toBe("error");
+    expect(expiredSnap.error).toContain("credentials expired");
+    expect(expiredSnap.error).not.toContain(secretToken);
+
+    const localOnly = await collectClaudeLocal({
+      fs,
+      claudeConfigDir: "/home/test/.claude",
+      now: () => Date.parse("2026-12-30T02:00:00Z"),
+      dayBounds: fixedDayBounds,
+    });
+    expect(localOnly?.today.totalTokens).toBe(150);
+  });
+});
+
+describe("registry and refresh coordinator", () => {
+  test("registry_marks_missing_and_unsupported_harnesses_explicitly", async () => {
+    const piHarness: HarnessConfig = {
+      name: "pi",
+      command: "pi",
+      modelFlag: "--model",
+      models: [{ name: "gemini" }],
+    };
+    expect(resolveCollectorKind(agyHarness)).toBe("agy");
+    expect(resolveCollectorKind(claudeHarness)).toBe("claude");
+    expect(resolveCollectorKind(codexHarness)).toBe("codex");
+    expect(resolveCollectorKind(piHarness)).toBe("unsupported");
+
+    const baseCtx: CollectorContext = {
+      runner: { async run() { return { exitCode: 0, stdout: "", stderr: "" }; } },
+      http: { async get() { return { status: 200, ok: true, body: "{}" }; } },
+      claudeCredentials: { async read() { return null; } },
+      fs: makeFakeFs({}),
+      which: cmd => (cmd === "pi" ? "/usr/local/bin/pi" : null),
+      claudeConfigDir: "/home/test/.claude",
+      codexHome: "/home/test/.codex",
+      now: () => 1_000,
+      dayBounds: fixedDayBounds,
+    };
+
+    const missing = await collectHarness(agyHarness, baseCtx);
+    expect(missing.status).toBe("missing");
+    expect(missing.error).toContain("not found on PATH");
+
+    const unsupported = await collectHarness(piHarness, baseCtx);
+    expect(unsupported.status).toBe("unsupported");
+  });
+
+  test("refreshCoordinator_deduplicates_overlapping_in_flight_polls_per_harness", async () => {
+    let agyCalls = 0;
+    let claudeCalls = 0;
+    let resolveAgy!: () => void;
+    const agyGate = new Promise<void>(resolve => { resolveAgy = resolve; });
+
+    const ctx: CollectorContext = {
+      runner: {
+        async run() {
+          agyCalls++;
+          await agyGate;
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              status: "SUCCESS",
+              command: { name: "usage", data: { groups: [] } },
+            }),
+            stderr: "",
+          };
+        },
+      },
+      http: {
+        async get() {
+          claudeCalls++;
+          return {
+            status: 200,
+            ok: true,
+            body: JSON.stringify({ five_hour: { utilization: 10, resets_at: "2026-12-30T05:00:00Z" } }),
+          };
+        },
+      },
+      claudeCredentials: {
+        async read() {
+          return { accessToken: "tok", expiresAtMs: null, subscriptionType: "max" };
+        },
+      },
+      fs: makeFakeFs({}),
+      which: cmd => `/usr/bin/${cmd}`,
+      claudeConfigDir: "/home/test/.claude",
+      codexHome: "/home/test/.codex",
+      now: () => Date.parse("2026-12-30T02:00:00Z"),
+      dayBounds: fixedDayBounds,
+    };
+
+    const coordinator = createRefreshCoordinator(ctx);
+    const seen: string[] = [];
+    const first = coordinator.refreshAll([agyHarness, claudeHarness], snap => seen.push(snap.name));
+    // Wait a microtask so claude finishes while agy is still blocked on agyGate
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(agyCalls).toBe(1);
+    expect(claudeCalls).toBe(1);
+
+    // Second refresh while agy is still in-flight: agy must NOT start a second call, claude SHOULD refresh again
+    const second = coordinator.refreshAll([agyHarness, claudeHarness], snap => seen.push(snap.name));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(agyCalls).toBe(1);
+    expect(claudeCalls).toBe(2);
+
+    resolveAgy();
+    await Promise.all([first, second]);
+    expect(seen.filter(n => n === "agy")).toHaveLength(1);
+    expect(seen.filter(n => n === "claude")).toHaveLength(2);
   });
 });
