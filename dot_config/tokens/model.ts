@@ -1,10 +1,12 @@
 import type { HarnessConfig, ModelConfig } from "../agent-launcher/select";
+import { MIN_HISTORICAL_SAMPLES, type BucketPace } from "./history";
 
 export const DEFAULT_INTERVAL_SECONDS = 60;
 export const LOCAL_REFRESH_SECONDS = 5;
 
 export interface ParsedArgs {
   help: boolean;
+  record: boolean;
   intervalSeconds: number;
 }
 
@@ -58,6 +60,7 @@ export interface HarnessSnapshot {
   plan: string | null;
   credits: string | null;
   buckets: QuotaBucket[];
+  paces?: Record<string, BucketPace>;
   localTokens: LocalTokenUsage | null;
   lastSuccessAtMs: number | null;
   lastAttemptAtMs: number | null;
@@ -71,6 +74,7 @@ export interface DashboardState {
   expanded: Record<string, boolean>;
   nowMs: number;
   configWarning: string | null;
+  historyWarning: string | null;
 }
 
 export type DashboardAction =
@@ -78,10 +82,12 @@ export type DashboardAction =
   | { type: "toggleExpand" }
   | { type: "refreshStart"; harnessName?: string; nowMs: number }
   | { type: "refreshResult"; snapshot: HarnessSnapshot }
+  | { type: "pacesUpdate"; harnessName: string; paces: Record<string, BucketPace> }
   | { type: "localTokensResult"; harnessName: string; localTokens: LocalTokenUsage | null; nowMs: number }
   | { type: "tick"; nowMs: number }
   | { type: "configReload"; harnesses: readonly HarnessConfig[]; available: ReadonlySet<string>; nowMs: number }
-  | { type: "configWarning"; message: string | null };
+  | { type: "configWarning"; message: string | null }
+  | { type: "historyWarning"; message: string | null };
 
 function parsePositiveInteger(raw: string, flag: string): number {
   if (!/^[1-9]\d*$/.test(raw)) {
@@ -96,6 +102,8 @@ function parsePositiveInteger(raw: string, flag: string): number {
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   let help = false;
+  let record = false;
+  let intervalSet = false;
   let intervalSeconds = DEFAULT_INTERVAL_SECONDS;
   let endOfOptions = false;
 
@@ -110,17 +118,23 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
         help = true;
         continue;
       }
+      if (arg === "--record") {
+        record = true;
+        continue;
+      }
       if (arg === "--interval") {
         const next = argv[i + 1];
         if (next === undefined) {
           throw new Error("--interval requires a value");
         }
         intervalSeconds = parsePositiveInteger(next, "--interval");
+        intervalSet = true;
         i++;
         continue;
       }
       if (arg.startsWith("--interval=")) {
         intervalSeconds = parsePositiveInteger(arg.slice("--interval=".length), "--interval");
+        intervalSet = true;
         continue;
       }
       if (arg.startsWith("-")) {
@@ -130,7 +144,11 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     throw new Error(`unexpected argument: ${arg}`);
   }
 
-  return { help, intervalSeconds };
+  if (record && intervalSet && !help) {
+    throw new Error("--record cannot be combined with --interval");
+  }
+
+  return { help, record, intervalSeconds };
 }
 
 const ANSI_OSC_PATTERN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -261,6 +279,27 @@ export function renderProgressBar(remainingPercent: number, width: number): stri
   return `${"█".repeat(filled)}${"░".repeat(safeWidth - filled)}`;
 }
 
+export function formatPaceCompact(pace: BucketPace, narrow: boolean): string {
+  const glyph = pace.signal === "under" ? "▼" : pace.signal === "over" ? "▲" : "·";
+  const sign = pace.deltaPercent > 0 ? "+" : "";
+  const deltaText = `${sign}${pace.deltaPercent}%`;
+  if (narrow) {
+    const suffix = pace.baselineKind === "median" ? "m" : "p";
+    return `${glyph}${deltaText}${suffix}`;
+  }
+  const label = pace.baselineKind === "median" ? "med" : "pace";
+  return `${glyph} ${deltaText} ${label}`;
+}
+
+export function formatPaceDetail(bucketLabel: string, pace: BucketPace): string {
+  const label = sanitizeTerminalText(bucketLabel, 14);
+  if (pace.baselineKind === "median" && pace.historicalMedian !== null) {
+    const meanText = pace.historicalMean === null ? "—" : `${pace.historicalMean}%`;
+    return `${label}  ${pace.elapsedPercent}% elapsed · ${pace.currentUsedPercent}% used · med ${pace.historicalMedian}% · mean ${meanText} (n=${pace.sampleCount})`;
+  }
+  return `${label}  ${pace.elapsedPercent}% elapsed · ${pace.currentUsedPercent}% used · pace ${pace.baselinePercent}% (n=${pace.sampleCount}/${MIN_HISTORICAL_SAMPLES})`;
+}
+
 function makeInitialSnapshot(
   harness: HarnessConfig,
   available: ReadonlySet<string>,
@@ -276,6 +315,7 @@ function makeInitialSnapshot(
     plan: null,
     credits: null,
     buckets: [],
+    paces: {},
     localTokens: null,
     lastSuccessAtMs: null,
     lastAttemptAtMs: isAvailable ? nowMs : null,
@@ -295,6 +335,7 @@ export function createInitialState(
     expanded: {},
     nowMs,
     configWarning: null,
+    historyWarning: null,
   };
 }
 
@@ -326,6 +367,7 @@ export function mergeHarnessUpdate(prev: HarnessSnapshot, next: HarnessSnapshot)
     ...next,
     models: next.models.map(m => ({ ...m })),
     buckets: next.buckets.map(b => ({ ...b })),
+    paces: next.paces ? { ...next.paces } : prev.paces ? { ...prev.paces } : {},
     localTokens: next.localTokens ?? prev.localTokens,
     plan: next.plan ?? (next.status === "cached" ? prev.plan : next.plan),
     credits: next.credits ?? (next.status === "cached" ? prev.credits : next.credits),
@@ -378,6 +420,14 @@ export function updateDashboard(state: DashboardState, action: DashboardAction):
         ...state,
         harnesses: state.harnesses.map(h =>
           h.name === action.snapshot.name ? mergeHarnessUpdate(h, action.snapshot) : h,
+        ),
+      };
+
+    case "pacesUpdate":
+      return {
+        ...state,
+        harnesses: state.harnesses.map(h =>
+          h.name === action.harnessName ? { ...h, paces: { ...action.paces } } : h,
         ),
       };
 
@@ -442,6 +492,12 @@ export function updateDashboard(state: DashboardState, action: DashboardAction):
       return {
         ...state,
         configWarning: action.message === null ? null : sanitizeTerminalText(action.message, 160),
+      };
+
+    case "historyWarning":
+      return {
+        ...state,
+        historyWarning: action.message === null ? null : sanitizeTerminalText(action.message, 160),
       };
   }
 }

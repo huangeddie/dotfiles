@@ -6,9 +6,12 @@ import {
   type KeyEvent,
 } from "@opentui/core";
 import { formatModel } from "../agent-launcher/select";
+import type { BucketPace } from "./history";
 import {
   formatAge,
   formatCountdown,
+  formatPaceCompact,
+  formatPaceDetail,
   formatTokenCount,
   renderProgressBar,
   sanitizeTerminalText,
@@ -45,14 +48,22 @@ function statusGlyph(harness: HarnessSnapshot): string {
   }
 }
 
-function formatBucketLine(bucket: QuotaBucket, barWidth: number, nowMs: number, labelWidth: number): string {
+function formatBucketLine(
+  bucket: QuotaBucket,
+  pace: BucketPace | undefined,
+  barWidth: number,
+  nowMs: number,
+  labelWidth: number,
+  narrow: boolean,
+): string {
   const label = sanitizeTerminalText(bucket.label, labelWidth).padEnd(labelWidth);
   const pct = `${String(bucket.remainingPercent).padStart(3)}%`;
   const reset = `↻ ${formatCountdown(bucket.resetAt, nowMs)}`;
+  const paceSuffix = pace ? `  ${formatPaceCompact(pace, narrow)}` : "";
   if (barWidth <= 0) {
-    return `    ${label}  ${pct}  ${reset}`;
+    return `    ${label}  ${pct}  ${reset}${paceSuffix}`;
   }
-  return `    ${label}  ${renderProgressBar(bucket.remainingPercent, barWidth)}  ${pct}  ${reset}`;
+  return `    ${label}  ${renderProgressBar(bucket.remainingPercent, barWidth)}  ${pct}  ${reset}${paceSuffix}`;
 }
 
 export function formatHarnessLines(
@@ -94,11 +105,16 @@ export function formatHarnessLines(
   const shownBuckets = primaryBuckets.length > 0 ? primaryBuckets : harness.buckets.slice(0, 2);
 
   const labelWidth = Math.max(4, ...shownBuckets.map(b => Math.min(10, b.label.length)));
-  const fixedCols = 4 + labelWidth + 2 + 2 + 4 + 2 + 10;
-  const barWidth = narrow ? Math.max(8, Math.min(20, width - fixedCols)) : Math.max(12, Math.min(32, width - fixedCols));
+  const paces = harness.paces ?? {};
+  const hasPace = shownBuckets.some(b => paces[b.id] !== undefined);
+  const paceCols = hasPace ? (narrow ? 10 : 14) : 0;
+  const fixedCols = 4 + labelWidth + 2 + 2 + 4 + 2 + 10 + paceCols;
+  const barWidth = narrow
+    ? Math.max(6, Math.min(18, width - fixedCols))
+    : Math.max(10, Math.min(28, width - fixedCols));
 
   for (const bucket of shownBuckets) {
-    lines.push(formatBucketLine(bucket, barWidth, nowMs, labelWidth));
+    lines.push(formatBucketLine(bucket, paces[bucket.id], barWidth, nowMs, labelWidth, narrow));
   }
 
   if (harness.localTokens !== null) {
@@ -128,13 +144,20 @@ export function formatHarnessLines(
         labelWidth,
         ...secondaryBuckets.map(b => Math.min(14, b.label.length)),
       );
-      const detailBarWidth = Math.max(8, Math.min(24, width - (4 + detailLabelWidth + 18)));
+      const detailBarWidth = Math.max(6, Math.min(20, width - (4 + detailLabelWidth + 18 + paceCols)));
       for (const bucket of secondaryBuckets) {
         if (bucket.group !== currentGroup) {
           currentGroup = bucket.group;
           lines.push(`    · ${sanitizeTerminalText(bucket.group, Math.max(20, width - 8))}`);
         }
-        lines.push(formatBucketLine(bucket, detailBarWidth, nowMs, detailLabelWidth));
+        lines.push(formatBucketLine(bucket, paces[bucket.id], detailBarWidth, nowMs, detailLabelWidth, narrow));
+      }
+    }
+
+    for (const bucket of harness.buckets) {
+      const pace = paces[bucket.id];
+      if (pace) {
+        lines.push(`    ${formatPaceDetail(bucket.label, pace)}`);
       }
     }
 
@@ -213,6 +236,9 @@ export function mountDashboard(
     const headerLines = [`${headerGlyph} tokens  ${ageLabel}    ${keys}`];
     if (state.configWarning) {
       headerLines.push(`! config: ${state.configWarning}`);
+    }
+    if (state.historyWarning) {
+      headerLines.push(`! history: ${state.historyWarning}`);
     }
     header.content = `${headerLines.join("\n")}\n`;
 

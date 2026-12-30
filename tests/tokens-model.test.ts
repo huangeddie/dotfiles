@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { HarnessConfig } from "../dot_config/agent-launcher/select";
+import type { BucketPace } from "../dot_config/tokens/history";
 import {
   DEFAULT_INTERVAL_SECONDS,
   LOCAL_REFRESH_SECONDS,
   createInitialState,
   formatAge,
   formatCountdown,
+  formatPaceCompact,
+  formatPaceDetail,
   formatTokenCount,
   mergeHarnessUpdate,
   parseArgs,
@@ -78,14 +81,14 @@ describe("tokens model", () => {
   test("parseArgs_defaults_to_60s_interval_without_help", () => {
     expect(DEFAULT_INTERVAL_SECONDS).toBe(60);
     expect(LOCAL_REFRESH_SECONDS).toBe(5);
-    expect(parseArgs([])).toEqual({ help: false, intervalSeconds: 60 });
+    expect(parseArgs([])).toEqual({ help: false, record: false, intervalSeconds: 60 });
   });
 
   test("parseArgs_accepts_interval_and_help_and_rejects_invalid_values", () => {
-    expect(parseArgs(["--interval", "30"])).toEqual({ help: false, intervalSeconds: 30 });
-    expect(parseArgs(["--interval=15"])).toEqual({ help: false, intervalSeconds: 15 });
-    expect(parseArgs(["--help"])).toEqual({ help: true, intervalSeconds: 60 });
-    expect(parseArgs(["-h"])).toEqual({ help: true, intervalSeconds: 60 });
+    expect(parseArgs(["--interval", "30"])).toEqual({ help: false, record: false, intervalSeconds: 30 });
+    expect(parseArgs(["--interval=15"])).toEqual({ help: false, record: false, intervalSeconds: 15 });
+    expect(parseArgs(["--help"])).toEqual({ help: true, record: false, intervalSeconds: 60 });
+    expect(parseArgs(["-h"])).toEqual({ help: true, record: false, intervalSeconds: 60 });
     expect(() => parseArgs(["--interval"])).toThrow();
     expect(() => parseArgs(["--interval", "0"])).toThrow();
     expect(() => parseArgs(["--interval", "-5"])).toThrow();
@@ -93,6 +96,68 @@ describe("tokens model", () => {
     expect(() => parseArgs(["--interval", "1.5"])).toThrow();
     expect(() => parseArgs(["--unknown"])).toThrow();
     expect(() => parseArgs(["positional"])).toThrow();
+  });
+
+  test("parseArgs_supports_record_and_rejects_record_with_interval", () => {
+    expect(parseArgs(["--record"])).toEqual({ help: false, record: true, intervalSeconds: 60 });
+    expect(() => parseArgs(["--record", "--interval", "30"])).toThrow();
+    expect(() => parseArgs(["--interval", "30", "--record"])).toThrow();
+  });
+
+  test("formatPaceCompact_and_formatPaceDetail_render_under_over_neutral_and_cold_start", () => {
+    const underMed: BucketPace = {
+      elapsedPercent: 50,
+      progressBin: 10,
+      currentUsedPercent: 50,
+      baselineKind: "median",
+      baselinePercent: 70,
+      deltaPercent: -20,
+      signal: "under",
+      sampleCount: 8,
+      historicalMedian: 70,
+      historicalMean: 68,
+    };
+    expect(formatPaceCompact(underMed, false)).toBe("▼ -20% med");
+    expect(formatPaceCompact(underMed, true)).toBe("▼-20%m");
+    expect(formatPaceDetail("5h", underMed)).toBe(
+      "5h  50% elapsed · 50% used · med 70% · mean 68% (n=8)",
+    );
+
+    const overMed: BucketPace = {
+      ...underMed,
+      currentUsedPercent: 85,
+      deltaPercent: 15,
+      signal: "over",
+    };
+    expect(formatPaceCompact(overMed, false)).toBe("▲ +15% med");
+    expect(formatPaceCompact(overMed, true)).toBe("▲+15%m");
+
+    const neutralPace: BucketPace = {
+      elapsedPercent: 50,
+      progressBin: 10,
+      currentUsedPercent: 47,
+      baselineKind: "pace",
+      baselinePercent: 50,
+      deltaPercent: -3,
+      signal: "on-pace",
+      sampleCount: 1,
+      historicalMedian: 65,
+      historicalMean: 65,
+    };
+    expect(formatPaceCompact(neutralPace, false)).toBe("· -3% pace");
+    expect(formatPaceCompact(neutralPace, true)).toBe("·-3%p");
+    expect(formatPaceDetail("5h", { ...neutralPace, currentUsedPercent: 30 })).toBe(
+      "5h  50% elapsed · 30% used · pace 50% (n=1/3)",
+    );
+
+    const exactZeroMed: BucketPace = {
+      ...underMed,
+      currentUsedPercent: 70,
+      deltaPercent: 0,
+      signal: "on-pace",
+    };
+    expect(formatPaceCompact(exactZeroMed, false)).toBe("· 0% med");
+    expect(formatPaceCompact(exactZeroMed, true)).toBe("·0%m");
   });
 
   test("sanitizeTerminalText_strips_ansi_csi_osc_and_control_chars_and_truncates", () => {
@@ -445,5 +510,128 @@ describe("tokens model", () => {
     expect(warned.selectedIndex).toBe(1);
     expect(warned.expanded).toEqual({ claude: true });
     expect(warned.configWarning).toBe("Invalid TOML at line 4");
+  });
+
+  test("updateDashboard_preserves_historyWarning_across_configReload_and_updates_paces", () => {
+    const initial = createInitialState(sampleHarnesses, new Set(["agy", "claude", "codex"]), 1_000);
+    const pace: BucketPace = {
+      elapsedPercent: 50,
+      progressBin: 10,
+      currentUsedPercent: 50,
+      baselineKind: "median",
+      baselinePercent: 70,
+      deltaPercent: -20,
+      signal: "under",
+      sampleCount: 8,
+      historicalMedian: 70,
+      historicalMean: 68,
+    };
+
+    let state = updateDashboard(initial, {
+      type: "historyWarning",
+      message: "SQLite readonly\x1b[31m!\x1b[0m",
+    });
+    expect(state.historyWarning).toBe("SQLite readonly!");
+
+    state = updateDashboard(state, {
+      type: "refreshResult",
+      snapshot: {
+        name: "claude",
+        command: "claude",
+        models: [{ name: "opus", effort: "high" }],
+        status: "live",
+        source: "live",
+        plan: "max",
+        credits: null,
+        buckets: [sampleBucket],
+        paces: { "5h": pace },
+        localTokens: sampleLocalTokens,
+        lastSuccessAtMs: 2_000,
+        lastAttemptAtMs: 2_000,
+        error: null,
+        refreshing: false,
+      },
+    });
+    state = updateDashboard(state, {
+      type: "configWarning",
+      message: "stale config warn",
+    });
+    state = updateDashboard(state, {
+      type: "configReload",
+      harnesses: sampleHarnesses,
+      available: new Set(["agy", "claude", "codex"]),
+      nowMs: 3_000,
+    });
+    expect(state.configWarning).toBeNull();
+    expect(state.historyWarning).toBe("SQLite readonly!");
+
+    const updatedPace: BucketPace = { ...pace, deltaPercent: -15, currentUsedPercent: 55 };
+    state = updateDashboard(state, {
+      type: "pacesUpdate",
+      harnessName: "claude",
+      paces: { "5h": updatedPace },
+    });
+    expect(state.harnesses[1]?.paces?.["5h"]).toEqual(updatedPace);
+
+    // Subsequent transient error preserves prior paces alongside buckets
+    state = updateDashboard(state, {
+      type: "refreshResult",
+      snapshot: {
+        name: "claude",
+        command: "claude",
+        models: [{ name: "opus", effort: "high" }],
+        status: "error",
+        source: "none",
+        plan: null,
+        credits: null,
+        buckets: [],
+        localTokens: null,
+        lastSuccessAtMs: null,
+        lastAttemptAtMs: 4_000,
+        error: "timeout",
+        refreshing: false,
+      },
+    });
+    expect(state.harnesses[1]?.status).toBe("stale");
+    expect(state.harnesses[1]?.paces?.["5h"]).toEqual(updatedPace);
+  });
+
+  test("formatHarnessLines_displays_pace_on_bucket_lines_and_history_stats_when_expanded", () => {
+    const pace: BucketPace = {
+      elapsedPercent: 50,
+      progressBin: 10,
+      currentUsedPercent: 50,
+      baselineKind: "median",
+      baselinePercent: 70,
+      deltaPercent: -20,
+      signal: "under",
+      sampleCount: 8,
+      historicalMedian: 70,
+      historicalMean: 68,
+    };
+    const snap: HarnessSnapshot = {
+      name: "claude",
+      command: "claude",
+      models: [{ name: "opus", effort: "high" }],
+      status: "live",
+      source: "live",
+      plan: "max",
+      credits: null,
+      buckets: [sampleBucket],
+      paces: { "5h": pace },
+      localTokens: sampleLocalTokens,
+      lastSuccessAtMs: 10_000,
+      lastAttemptAtMs: 10_000,
+      error: null,
+      refreshing: false,
+    };
+
+    const collapsed = formatHarnessLines(snap, false, false, 110, 10_000);
+    expect(collapsed.some(l => l.includes("▼ -20% med"))).toBe(true);
+
+    const expanded = formatHarnessLines(snap, true, true, 110, 10_000);
+    expect(expanded.some(l => l.includes("50% elapsed · 50% used · med 70% · mean 68% (n=8)"))).toBe(
+      true,
+    );
   });
 });
