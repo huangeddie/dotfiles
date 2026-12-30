@@ -21,14 +21,24 @@ export interface CollectorContext {
   dayBounds: (nowMs: number) => DayBounds;
 }
 
-export function resolveCollectorKind(harness: HarnessConfig): CollectorKind {
-  const candidates = [harness.name.toLowerCase(), basename(harness.command).toLowerCase()];
-  for (const candidate of candidates) {
-    if (candidate === "agy" || candidate === "antigravity") return "agy";
-    if (candidate === "claude" || candidate === "claude-code") return "claude";
-    if (candidate === "codex") return "codex";
+export function collectorKindOf(name: string): CollectorKind {
+  switch (name.toLowerCase()) {
+    case "agy":
+    case "antigravity":
+      return "agy";
+    case "claude":
+    case "claude-code":
+      return "claude";
+    case "codex":
+      return "codex";
+    default:
+      return "unsupported";
   }
-  return "unsupported";
+}
+
+export function resolveCollectorKind(harness: HarnessConfig): CollectorKind {
+  const byName = collectorKindOf(harness.name);
+  return byName === "unsupported" ? collectorKindOf(basename(harness.command)) : byName;
 }
 
 export async function collectHarness(
