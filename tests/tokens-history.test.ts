@@ -549,4 +549,100 @@ describe("tokens history", () => {
       store.close();
     }
   });
+
+  test("backfillCodexSessions_preserves_newer_live_samples_in_both_observed_and_carried_forward_bins", async () => {
+    const nowMs = Date.parse("2026-12-30T02:30:00Z");
+    const w1Reset = Date.parse("2026-12-26T05:00:00Z");
+    const store = createSqliteHistoryStore(":memory:");
+    try {
+      // Pre-existing live samples recorded while tokens was open:
+      // - bin 4 at a NEWER timestamp than the session log (62% used)
+      // - bin 10 (post-lastBin of the local session, e.g. from web/other host) with 78% used!
+      const bin4LiveAt = w1Reset - FIVE_HOURS_MS * 0.76; // slightly later inside bin 4
+      const bin10LiveAt = w1Reset - FIVE_HOURS_MS * 0.5;
+      store.recordLiveSnapshot(
+        makeSnapshot(
+          [
+            makeBucket({
+              id: "codex:primary",
+              group: "codex",
+              label: "5h",
+              window: "5h",
+              remainingPercent: 38, // 62% used
+              resetAt: new Date(w1Reset).toISOString(),
+            }),
+          ],
+          { name: "codex", command: "codex" },
+        ),
+        bin4LiveAt,
+      );
+      store.recordLiveSnapshot(
+        makeSnapshot(
+          [
+            makeBucket({
+              id: "codex:primary",
+              group: "codex",
+              label: "5h",
+              window: "5h",
+              remainingPercent: 22, // 78% used
+              resetAt: new Date(w1Reset).toISOString(),
+            }),
+          ],
+          { name: "codex", command: "codex" },
+        ),
+        bin10LiveAt,
+      );
+
+      // Local session only has an earlier bin 4 event (46% used) and stops there.
+      const bin4OlderAt = w1Reset - FIVE_HOURS_MS * 0.79;
+      const fakeFs: FileSystem = {
+        async readText() {
+          return JSON.stringify({
+            timestamp: new Date(bin4OlderAt).toISOString(),
+            type: "event_msg",
+            payload: {
+              type: "token_count",
+              rate_limits: {
+                limit_id: "codex",
+                primary: {
+                  used_percent: 46,
+                  window_minutes: 300,
+                  resets_at: Math.floor(w1Reset / 1000),
+                },
+              },
+            },
+          });
+        },
+        async listFiles(): Promise<FileEntry[]> {
+          return [{ path: "/codex/sessions/2026/12/26/a.jsonl", mtimeMs: bin4OlderAt }];
+        },
+      };
+
+      await backfillCodexSessions({ fs: fakeFs, codexHome: "/codex", store, nowMs });
+
+      const probeReset = Date.parse("2026-12-31T05:00:00Z");
+      const probeBucket = makeBucket({
+        id: "codex:primary",
+        group: "codex",
+        label: "5h",
+        window: "5h",
+        remainingPercent: 50,
+        resetAt: new Date(probeReset).toISOString(),
+      });
+
+      // Bin 4 MUST keep the newer 62% live sample (not regressed to 46%)
+      const bin4Pace = store.computePaces("codex", [probeBucket], probeReset - FIVE_HOURS_MS * 0.78);
+      expect(bin4Pace["codex:primary"]?.historicalMedian).toBe(62);
+
+      // Bin 10 MUST keep the real 78% live sample (not overwritten by synthetic 46% carry-forward)
+      const bin10Pace = store.computePaces("codex", [probeBucket], probeReset - FIVE_HOURS_MS * 0.5);
+      expect(bin10Pace["codex:primary"]?.historicalMedian).toBe(78);
+
+      // Bin 12 (never observed live) SHOULD receive the synthetic 46% carry-forward
+      const bin12Pace = store.computePaces("codex", [probeBucket], probeReset - FIVE_HOURS_MS * 0.38);
+      expect(bin12Pace["codex:primary"]?.historicalMedian).toBe(46);
+    } finally {
+      store.close();
+    }
+  });
 });

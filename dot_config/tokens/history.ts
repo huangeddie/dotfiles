@@ -44,13 +44,19 @@ export interface BucketPace {
   historicalMean: number | null;
 }
 
+export interface BackfillBinSample {
+  usedPercent: number;
+  sampledAtMs: number;
+  synthetic?: boolean;
+}
+
 export interface BackfillWindowRecord {
   harness: string;
   bucketId: string;
   windowKind: string;
   durationMs: number;
   resetAtMs: number;
-  bins: ReadonlyMap<number, { usedPercent: number; sampledAtMs: number }>;
+  bins: ReadonlyMap<number, BackfillBinSample>;
 }
 
 export interface BackfillSummary {
@@ -295,6 +301,21 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       sampled_at_ms = excluded.sampled_at_ms
   `);
 
+  const upsertBackfillObservedStmt = db.query<null, [number, number, number, number]>(`
+    INSERT INTO quota_bin_samples (window_id, progress_bin, used_percent, sampled_at_ms)
+    VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(window_id, progress_bin) DO UPDATE SET
+      used_percent = excluded.used_percent,
+      sampled_at_ms = excluded.sampled_at_ms
+    WHERE excluded.sampled_at_ms >= quota_bin_samples.sampled_at_ms
+  `);
+
+  const insertBackfillSyntheticStmt = db.query<null, [number, number, number, number]>(`
+    INSERT INTO quota_bin_samples (window_id, progress_bin, used_percent, sampled_at_ms)
+    VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(window_id, progress_bin) DO NOTHING
+  `);
+
   const queryHistoricalBinStmt = db.query<
     { used_percent: number },
     [string, string, number, number, number]
@@ -396,7 +417,11 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
     for (const [bin, sample] of record.bins.entries()) {
       if (bin < 0 || bin > 19) continue;
       const clamped = Math.max(0, Math.min(100, Math.round(sample.usedPercent)));
-      upsertSampleStmt.run(windowId, bin, clamped, sample.sampledAtMs);
+      if (sample.synthetic) {
+        insertBackfillSyntheticStmt.run(windowId, bin, clamped, sample.sampledAtMs);
+      } else {
+        upsertBackfillObservedStmt.run(windowId, bin, clamped, sample.sampledAtMs);
+      }
       upserted++;
     }
     return upserted;
@@ -529,7 +554,7 @@ interface PendingBackfillWindow {
   durationMs: number;
   resetAtMs: number;
   maxUsedPercent: number;
-  bins: Map<number, { usedPercent: number; sampledAtMs: number }>;
+  bins: Map<number, BackfillBinSample>;
 }
 
 export async function backfillCodexSessions(deps: {
@@ -644,7 +669,11 @@ export async function backfillCodexSessions(deps: {
         const lastSample = win.bins.get(lastBin);
         if (lastSample && lastBin >= 0 && lastBin < 19) {
           for (let b = lastBin + 1; b <= 19; b++) {
-            win.bins.set(b, { usedPercent: lastSample.usedPercent, sampledAtMs: win.resetAtMs });
+            win.bins.set(b, {
+              usedPercent: lastSample.usedPercent,
+              sampledAtMs: lastSample.sampledAtMs,
+              synthetic: true,
+            });
           }
         }
       }

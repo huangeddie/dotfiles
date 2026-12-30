@@ -225,6 +225,29 @@ function buildBucketChunks(
   return chunks;
 }
 
+function wrapDetailSegments(text: string, indent: string, width: number): string[] {
+  const full = `${indent}${text}`;
+  if (full.length <= width) {
+    return [full];
+  }
+  const segments = text.split(" · ");
+  const out: string[] = [];
+  let current = `${indent}${segments[0] ?? ""}`;
+  const contIndent = `${indent}  `;
+  for (let i = 1; i < segments.length; i++) {
+    const seg = segments[i]!;
+    const candidate = `${current} · ${seg}`;
+    if (candidate.length <= width) {
+      current = candidate;
+    } else {
+      out.push(current);
+      current = `${contIndent}${seg}`;
+    }
+  }
+  out.push(current);
+  return out;
+}
+
 function buildHarnessStyledLines(
   harness: HarnessSnapshot,
   selected: boolean,
@@ -381,7 +404,9 @@ function buildHarnessStyledLines(
       if (!pace) continue;
       const collides = (labelGroups.get(bucket.label)?.size ?? 0) > 1;
       const detailLabel = collides ? `${bucket.group} ${bucket.label}` : bucket.label;
-      lines.push([chunk(`        ${formatPaceDetail(detailLabel, pace)}`, { color: PALETTE.dim })]);
+      for (const wrappedLine of wrapDetailSegments(formatPaceDetail(detailLabel, pace), "    ", width)) {
+        lines.push([chunk(wrappedLine, { color: PALETTE.dim })]);
+      }
     }
 
     if (harness.localTokens && harness.localTokens.byModel.length > 0) {
@@ -457,6 +482,14 @@ export function mountDashboard(
   });
   body.add(header);
 
+  const warnings = new TextRenderable(renderer, {
+    id: "tokens-warnings",
+    width: "100%",
+    wrapMode: "word",
+    flexShrink: 0,
+  });
+  body.add(warnings);
+
   const content = new TextRenderable(renderer, {
     id: "tokens-content",
     width: "100%",
@@ -480,6 +513,14 @@ export function mountDashboard(
 
     const titleLeft = `${headerGlyph} tokens  ${ageLabel}`;
     const headerGap = Math.max(2, width - titleLeft.length - keys.length);
+    const warningLines: TextChunk[][] = [];
+    if (state.configWarning) {
+      warningLines.push([chunk(`! config: ${state.configWarning}`, { color: PALETTE.hot })]);
+    }
+    if (state.historyWarning) {
+      warningLines.push([chunk(`! history: ${state.historyWarning}`, { color: PALETTE.warn })]);
+    }
+
     const headerLines: TextChunk[][] = [
       [
         chunk(`${headerGlyph} `, { color: headerGlyphColor }),
@@ -489,14 +530,18 @@ export function mountDashboard(
         chunk(keys, { color: PALETTE.dim }),
       ],
     ];
-    if (state.configWarning) {
-      headerLines.push([chunk(`! config: ${state.configWarning}`, { color: PALETTE.hot })]);
+    if (warningLines.length === 0) {
+      headerLines.push([chunk("", { color: PALETTE.dim })]);
     }
-    if (state.historyWarning) {
-      headerLines.push([chunk(`! history: ${state.historyWarning}`, { color: PALETTE.warn })]);
-    }
-    headerLines.push([chunk("", { color: PALETTE.dim })]);
     header.content = joinStyledLines(headerLines);
+
+    warnings.visible = warningLines.length > 0;
+    if (warningLines.length > 0) {
+      warningLines.push([chunk("", { color: PALETTE.dim })]);
+      warnings.content = joinStyledLines(warningLines);
+    } else {
+      warnings.content = "";
+    }
 
     if (state.harnesses.length === 0) {
       content.content = joinStyledLines([[chunk("No harnesses configured.", { color: PALETTE.dim })]]);

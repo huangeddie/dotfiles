@@ -878,6 +878,15 @@ describe("tokens model", () => {
     const expanded = formatHarnessLines(agySnap, true, true, 120, 10_000);
     expect(expanded.some(l => l.includes("Gemini Models 5h"))).toBe(true);
     expect(expanded.some(l => l.includes("Claude and GPT models 5h"))).toBe(true);
+
+    // On a standard 80-col terminal (width = 78), expanded quartile details wrap within width instead of clipping
+    const expanded80 = formatHarnessLines(agySnap, true, true, 78, 10_000);
+    const detailLines = expanded80.filter(l => l.includes("elapsed") || l.includes("range ") || l.includes("(n="));
+    expect(detailLines.length).toBeGreaterThanOrEqual(2);
+    for (const line of detailLines) {
+      expect(line.length).toBeLessThanOrEqual(78);
+    }
+    expect(expanded80.join("\n")).toContain("mean 48 (n=5)");
   });
 
   test("resolveHistoryWarning_keeps_write_error_until_a_write_actually_succeeds", () => {
