@@ -20,6 +20,7 @@ import {
   type ProcessRunner,
 } from "./collectors/types";
 import {
+  backfillCodexSessions,
   computePaceComparison,
   computeWindowProgress,
   createSqliteHistoryStore,
@@ -40,7 +41,7 @@ import {
   type HistoryWarningState,
 } from "./model";
 
-const HELP = `Usage: tokens [--interval SECONDS] [--record] [--help]
+const HELP = `Usage: tokens [--interval SECONDS] [--record | --backfill] [--help]
 
 Live terminal dashboard for quota capacity and local token usage across the
 harnesses configured for \`a\` (~/.config/agent-launcher/config.toml).
@@ -48,6 +49,7 @@ harnesses configured for \`a\` (~/.config/agent-launcher/config.toml).
 Options:
   --interval SECONDS  Remote quota poll interval in seconds (default: ${DEFAULT_INTERVAL_SECONDS})
   --record            Poll once without opening the TUI and record live quota history
+  --backfill          Import historical Codex quota snapshots from local session logs
   -h, --help          Show help without opening the terminal UI
 
 Keys:
@@ -61,7 +63,8 @@ Environment:
   AGENT_LAUNCHER_CONFIG  Override agent-launcher config.toml path
   TOKENS_HISTORY_DB      Override SQLite history path (default: $XDG_STATE_HOME/tokens/history.sqlite)
   CLAUDE_CONFIG_DIR      Override ~/.claude directory
-  CODEX_HOME             Override ~/.codex directory`;
+  CODEX_HOME             Override ~/.codex directory
+  AGY_DATA_DIR           Override ~/.gemini/antigravity-cli directory`;
 
 function localDayBounds(nowMs: number): DayBounds {
   const start = new Date(nowMs);
@@ -270,14 +273,35 @@ async function main(): Promise<void> {
   const home = homedir();
   const configPath = resolveConfigPath(process.env, home);
   const historyDbPath = resolveHistoryDbPath(process.env, home);
-  let currentHarnesses = readHarnessesFromConfig(configPath);
   const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
   const codexHome = process.env.CODEX_HOME?.trim() || join(home, ".codex");
+  const agyDataDir = process.env.AGY_DATA_DIR?.trim() || join(home, ".gemini", "antigravity-cli");
+
+  const fs = createRealFileSystem();
+
+  if (options.backfill) {
+    const store = createSqliteHistoryStore(historyDbPath);
+    try {
+      const summary = await backfillCodexSessions({
+        fs,
+        codexHome,
+        store,
+        nowMs: Date.now(),
+      });
+      console.log(
+        `codex backfill: ${summary.scannedFiles} files · ${summary.windowsRecorded} windows · ${summary.samplesRecorded} bin samples`,
+      );
+    } finally {
+      store.close();
+    }
+    return;
+  }
+
+  let currentHarnesses = readHarnessesFromConfig(configPath);
 
   const activeChildren = new Set<Bun.Subprocess>();
   const shutdownController = new AbortController();
   const runner = createRealProcessRunner(activeChildren);
-  const fs = createRealFileSystem();
   const http = createFetchHttpClient(shutdownController.signal);
   const claudeCredentials = createClaudeCredentialStore(claudeConfigDir, fs, runner);
 
@@ -289,6 +313,7 @@ async function main(): Promise<void> {
     which: cmd => Bun.which(cmd),
     claudeConfigDir,
     codexHome,
+    agyDataDir,
     now: () => Date.now(),
     dayBounds: localDayBounds,
   };

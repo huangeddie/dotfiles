@@ -750,15 +750,60 @@ describe("tokens model", () => {
       refreshing: false,
     };
 
-    const collapsed = formatHarnessLines(snap, false, false, 110, 10_000);
+    const collapsed = formatHarnessLines(snap, false, false, 110, Date.parse("2026-12-30T01:30:00Z"));
+    expect(collapsed[0]).toContain("today 50k (3k out)");
+    expect(collapsed.some(l => l.includes("━") && l.includes("◆"))).toBe(true);
     expect(collapsed.some(l => l.includes("▼  50% / 70% med"))).toBe(true);
+    expect(collapsed.some(l => l.includes("↻ in 2h 20m"))).toBe(true);
 
-    const expanded = formatHarnessLines(snap, true, true, 110, 10_000);
+    const expanded = formatHarnessLines(snap, true, true, 110, Date.parse("2026-12-30T01:30:00Z"));
     expect(
       expanded.some(l =>
         l.includes("50% elapsed · p25 60 · med 70 · p75 85 · range 40–95 · mean 68 (n=8)"),
       ),
     ).toBe(true);
+  });
+
+  test("formatHarnessLines_renders_reset_now_and_dash_without_in_prefix", () => {
+    const snap: HarnessSnapshot = {
+      name: "codex",
+      command: "codex",
+      models: [{ name: "gpt-6.3-astra", effort: "high" }],
+      status: "live",
+      source: "live",
+      plan: "plus",
+      credits: null,
+      buckets: [
+        {
+          id: "b1",
+          group: "codex",
+          label: "5h",
+          window: "5h",
+          remainingPercent: 50,
+          resetAt: "2026-12-30T01:00:00Z", // elapsed relative to now
+          primary: true,
+        },
+        {
+          id: "b2",
+          group: "codex",
+          label: "7d",
+          window: "weekly",
+          remainingPercent: 80,
+          resetAt: null,
+          primary: true,
+        },
+      ],
+      paces: {},
+      localTokens: null,
+      lastSuccessAtMs: Date.parse("2026-12-30T02:00:00Z"),
+      lastAttemptAtMs: Date.parse("2026-12-30T02:00:00Z"),
+      error: null,
+      refreshing: false,
+    };
+
+    const lines = formatHarnessLines(snap, false, false, 110, Date.parse("2026-12-30T02:00:00Z"));
+    expect(lines.some(l => l.includes("↻ now") && !l.includes("↻ in now"))).toBe(true);
+    expect(lines.some(l => l.includes("↻ —") && !l.includes("↻ in —"))).toBe(true);
   });
 
   test("formatHarnessLines_disambiguates_duplicate_pace_labels_across_multiple_groups", () => {

@@ -88,3 +88,42 @@ record_out=$(
 )
 grep -Fq 'mocktool' <<<"$record_out" || fail "--record output missing harness summary: $record_out"
 [ -f "$history_db" ] || fail "--record did not create SQLite history DB at $history_db"
+
+# 9. --help mentions --backfill and AGY_DATA_DIR.
+grep -Fq -- '--backfill' <<<"$help_out" || fail "--help output missing --backfill: $help_out"
+grep -Fq -- 'AGY_DATA_DIR' <<<"$help_out" || fail "--help output missing AGY_DATA_DIR: $help_out"
+
+# 10. --backfill conflicts with --record and --interval.
+status=0
+bf_rec_out=$(XDG_CONFIG_HOME="$source_dir/dot_config" sh "$launcher" --backfill --record </dev/null 2>&1) || status=$?
+[ "$status" -ne 0 ] || fail "--backfill --record unexpectedly succeeded"
+grep -Fq -- '--backfill' <<<"$bf_rec_out" || fail "--backfill --record error missing flag: $bf_rec_out"
+
+status=0
+bf_int_out=$(XDG_CONFIG_HOME="$source_dir/dot_config" sh "$launcher" --backfill --interval 10 </dev/null 2>&1) || status=$?
+[ "$status" -ne 0 ] || fail "--backfill --interval 10 unexpectedly succeeded"
+grep -Fq -- '--backfill' <<<"$bf_int_out" || fail "--backfill --interval error missing flag: $bf_int_out"
+
+# 11. --backfill runs headless without TTY and without node_modules/@opentui/core, and is idempotent.
+fake_codex="$test_root/codex-home"
+mkdir -p "$fake_codex/sessions/2026/12/26"
+cat >"$fake_codex/sessions/2026/12/26/rollout.jsonl" <<'JSONL'
+{"timestamp":"2026-12-26T02:30:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":45,"window_minutes":300,"resets_at":1798261200}}}}
+JSONL
+bf_db="$test_root/state/backfill.sqlite"
+bf_out_1=$(
+  XDG_CONFIG_HOME="$headless_xdg" \
+  CODEX_HOME="$fake_codex" \
+  TOKENS_HISTORY_DB="$bf_db" \
+  sh "$launcher" --backfill </dev/null 2>&1
+)
+grep -Fq '1 files' <<<"$bf_out_1" || fail "--backfill summary missing file count: $bf_out_1"
+grep -Fq '1 windows' <<<"$bf_out_1" || fail "--backfill summary missing window count: $bf_out_1"
+[ -f "$bf_db" ] || fail "--backfill did not create SQLite DB at $bf_db"
+bf_out_2=$(
+  XDG_CONFIG_HOME="$headless_xdg" \
+  CODEX_HOME="$fake_codex" \
+  TOKENS_HISTORY_DB="$bf_db" \
+  sh "$launcher" --backfill </dev/null 2>&1
+)
+grep -Fq '1 windows' <<<"$bf_out_2" || fail "second --backfill run failed: $bf_out_2"

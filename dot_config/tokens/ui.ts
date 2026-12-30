@@ -1,19 +1,25 @@
 import {
   BoxRenderable,
   ScrollBoxRenderable,
+  StyledText,
   TextRenderable,
+  bg,
+  bold,
+  fg,
+  stringToStyledText,
   type CliRenderer,
   type KeyEvent,
+  type TextChunk,
 } from "@opentui/core";
 import { formatModel } from "../agent-launcher/select";
-import type { BucketPace } from "./history";
+import type { BucketPace, PaceSignal } from "./history";
 import {
+  buildBulletRailCells,
   formatAge,
   formatCountdown,
   formatPaceCompact,
   formatPaceDetail,
   formatTokenCount,
-  renderProgressBar,
   sanitizeTerminalText,
   updateDashboard,
   type DashboardAction,
@@ -28,101 +34,296 @@ export interface DashboardController {
   cleanup(): void;
 }
 
-function statusGlyph(harness: HarnessSnapshot): string {
+const PALETTE = {
+  hi: "#f8fafc",
+  mid: "#8c96aa",
+  dim: "#5b6476",
+  ok: "#34d399",
+  neu: "#7dd3fc",
+  warn: "#fbbf24",
+  hot: "#fb7185",
+  iqr: "#475569",
+  iqrBg: "#242c3d",
+  track: "#2a3140",
+  selectedBg: "#1a1f2b",
+} as const;
+
+const NEWLINE_CHUNKS = stringToStyledText("\n").chunks;
+
+function chunk(
+  text: string,
+  opts?: { color?: string; background?: string; isBold?: boolean },
+): TextChunk {
+  let result: string | TextChunk = text;
+  if (opts?.color) {
+    result = fg(opts.color)(result);
+  }
+  if (opts?.background) {
+    result = bg(opts.background)(result);
+  }
+  if (opts?.isBold) {
+    result = bold(result);
+  }
+  return typeof result === "string" ? stringToStyledText(result).chunks[0]! : result;
+}
+
+function joinStyledLines(lines: readonly TextChunk[][]): StyledText {
+  const flat: TextChunk[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) {
+      flat.push(...NEWLINE_CHUNKS);
+    }
+    flat.push(...lines[i]!);
+  }
+  return new StyledText(flat);
+}
+
+function lineText(chunks: readonly TextChunk[]): string {
+  return chunks.map(c => c.text).join("");
+}
+
+function statusGlyph(harness: HarnessSnapshot): { glyph: string; color: string } {
   if (harness.refreshing && harness.status === "loading") {
-    return "◌";
+    return { glyph: "◌", color: PALETTE.neu };
   }
   switch (harness.status) {
     case "live":
-      return "●";
+      return { glyph: "●", color: PALETTE.ok };
     case "cached":
     case "stale":
-      return "◐";
+      return { glyph: "◐", color: PALETTE.warn };
     case "loading":
-      return "◌";
+      return { glyph: "◌", color: PALETTE.dim };
     case "error":
     case "missing":
-      return "✕";
+      return { glyph: "✕", color: PALETTE.hot };
     case "unsupported":
-      return "?";
+      return { glyph: "?", color: PALETTE.dim };
   }
 }
 
-function formatBucketLine(
+function signalColor(signal: PaceSignal | undefined): string {
+  if (signal === "under") return PALETTE.ok;
+  if (signal === "over") return PALETTE.hot;
+  return PALETTE.neu;
+}
+
+function formatResetLabel(resetAt: string | null, nowMs: number): string {
+  const countdown = formatCountdown(resetAt, nowMs);
+  if (countdown === "now") {
+    return "↻ now";
+  }
+  if (countdown === "—") {
+    return "↻ —";
+  }
+  return `↻ in ${countdown}`;
+}
+
+function buildRailChunks(
+  usedPercent: number,
+  pace: BucketPace | undefined,
+  barWidth: number,
+): TextChunk[] {
+  const cells = buildBulletRailCells(usedPercent, pace, barWidth);
+  const fillColor = signalColor(pace?.signal);
+  const out: TextChunk[] = [];
+
+  for (const cell of cells) {
+    let color: string;
+    let background: string | undefined;
+    let isBold = false;
+    switch (cell.kind) {
+      case "median":
+        color = PALETTE.hi;
+        background = cell.inIqr ? PALETTE.iqrBg : undefined;
+        isBold = true;
+        break;
+      case "pace":
+        color = PALETTE.hi;
+        isBold = true;
+        break;
+      case "used":
+        color = fillColor;
+        background = cell.inIqr ? PALETTE.iqrBg : undefined;
+        break;
+      case "iqr":
+        color = PALETTE.iqr;
+        break;
+      case "empty":
+        color = PALETTE.track;
+        break;
+    }
+
+    const prev = out[out.length - 1];
+    // Push each cell cleanly; @opentui/core handles compact chunks directly.
+    if (prev && prev.text.length > 0) {
+      out.push(chunk(cell.char, { color, background, isBold }));
+    } else {
+      out.push(chunk(cell.char, { color, background, isBold }));
+    }
+  }
+  return out;
+}
+
+function buildPaceReadoutChunks(
+  usedPercent: number,
+  pace: BucketPace | undefined,
+  narrow: boolean,
+): TextChunk[] {
+  if (!pace) {
+    const pct = `${String(usedPercent).padStart(3)}%`;
+    return narrow
+      ? [chunk(pct, { color: PALETTE.hi, isBold: true })]
+      : [chunk(pct, { color: PALETTE.hi, isBold: true }), chunk(" used", { color: PALETTE.dim })];
+  }
+
+  const text = formatPaceCompact(pace, narrow);
+  const sigColor = signalColor(pace.signal);
+  const glyph = text.slice(0, 1);
+  const rest = text.slice(1);
+  const slashIdx = rest.indexOf("/");
+  if (slashIdx < 0) {
+    return [chunk(text, { color: sigColor, isBold: true })];
+  }
+  const usedPart = rest.slice(0, slashIdx);
+  const baselinePart = rest.slice(slashIdx);
+  return [
+    chunk(glyph, { color: sigColor, isBold: true }),
+    chunk(usedPart, { color: PALETTE.hi, isBold: true }),
+    chunk(baselinePart, { color: PALETTE.dim }),
+  ];
+}
+
+function buildBucketChunks(
   bucket: QuotaBucket,
   pace: BucketPace | undefined,
   barWidth: number,
   nowMs: number,
   labelWidth: number,
   narrow: boolean,
-): string {
+): TextChunk[] {
+  const usedPercent = Math.max(0, Math.min(100, Math.round(100 - bucket.remainingPercent)));
   const label = sanitizeTerminalText(bucket.label, labelWidth).padEnd(labelWidth);
-  const pct = `${String(bucket.remainingPercent).padStart(3)}%`;
-  const reset = `↻ ${formatCountdown(bucket.resetAt, nowMs)}`;
-  const paceSuffix = pace ? `  ${formatPaceCompact(pace, narrow)}` : "";
-  if (barWidth <= 0) {
-    return `    ${label}  ${pct}  ${reset}${paceSuffix}`;
+  const reset = formatResetLabel(bucket.resetAt, nowMs);
+
+  const chunks: TextChunk[] = [
+    chunk("    ", { color: PALETTE.dim }),
+    chunk(label, { color: PALETTE.mid }),
+    chunk("  ", { color: PALETTE.dim }),
+  ];
+  if (barWidth > 0) {
+    chunks.push(...buildRailChunks(usedPercent, pace, barWidth));
+    chunks.push(chunk("  ", { color: PALETTE.dim }));
   }
-  return `    ${label}  ${renderProgressBar(bucket.remainingPercent, barWidth)}  ${pct}  ${reset}${paceSuffix}`;
+  const readoutChunks = buildPaceReadoutChunks(usedPercent, pace, narrow);
+  chunks.push(...readoutChunks);
+  const readoutLen = readoutChunks.reduce((sum, c) => sum + c.text.length, 0);
+  const targetReadoutWidth = narrow ? 10 : 18;
+  const pad = Math.max(2, targetReadoutWidth - readoutLen + 2);
+  chunks.push(chunk(" ".repeat(pad), { color: PALETTE.dim }));
+  chunks.push(chunk(reset, { color: PALETTE.dim }));
+  return chunks;
 }
 
-export function formatHarnessLines(
+function buildHarnessStyledLines(
   harness: HarnessSnapshot,
   selected: boolean,
   expanded: boolean,
   width: number,
   nowMs: number,
-): string[] {
+): TextChunk[][] {
   const narrow = width < 80;
-  const marker = selected ? "▸" : " ";
-  const glyph = statusGlyph(harness);
-  const modelsText = harness.models.map(formatModel).join(", ");
-  const metaParts: string[] = [];
+  const rowBg = selected ? PALETTE.selectedBg : undefined;
+  const { glyph, color: glyphColor } = statusGlyph(harness);
+  const modelsText = sanitizeTerminalText(harness.models.map(formatModel).join(", "), 48);
+
+  const statusTags: Array<{ text: string; color: string }> = [];
   if (harness.plan) {
-    metaParts.push(harness.plan);
+    statusTags.push({ text: sanitizeTerminalText(harness.plan, 24), color: PALETTE.dim });
   }
   if (harness.status === "stale") {
-    metaParts.push(`stale ${formatAge(harness.lastSuccessAtMs, nowMs)}`);
+    statusTags.push({ text: `stale ${formatAge(harness.lastSuccessAtMs, nowMs)}`, color: PALETTE.warn });
   } else if (harness.status === "cached") {
-    metaParts.push(
-      harness.lastSuccessAtMs === null ? "local only" : `cached ${formatAge(harness.lastSuccessAtMs, nowMs)}`,
-    );
+    statusTags.push({
+      text:
+        harness.lastSuccessAtMs === null
+          ? "local only"
+          : `cached ${formatAge(harness.lastSuccessAtMs, nowMs)}`,
+      color: PALETTE.warn,
+    });
   } else if (harness.status === "missing") {
-    metaParts.push("missing");
+    statusTags.push({ text: "missing", color: PALETTE.hot });
   } else if (harness.status === "unsupported") {
-    metaParts.push("unsupported");
+    statusTags.push({ text: "unsupported", color: PALETTE.dim });
   } else if (harness.status === "error") {
-    metaParts.push("error");
+    statusTags.push({ text: "error", color: PALETTE.hot });
   } else if (harness.refreshing && harness.status === "loading") {
-    metaParts.push("…");
+    statusTags.push({ text: "…", color: PALETTE.dim });
   }
-  const suffix = metaParts.length > 0 ? `  [${metaParts.join(" · ")}]` : "";
-  const expandHint = expanded ? "▾" : "";
-  const headerLine = `${marker} ${glyph} ${harness.name}  ${modelsText}${suffix}${expandHint ? ` ${expandHint}` : ""}`;
 
-  const lines: string[] = [headerLine];
+  const headerLeft: TextChunk[] = [
+    chunk(selected ? "▸ " : "  ", { color: PALETTE.neu, background: rowBg }),
+    chunk(`${glyph} `, { color: glyphColor, background: rowBg }),
+    chunk(sanitizeTerminalText(harness.name, 24), { color: PALETTE.hi, background: rowBg, isBold: true }),
+    chunk("  ", { background: rowBg }),
+    chunk(modelsText, { color: PALETTE.mid, background: rowBg }),
+  ];
+
+  for (const tag of statusTags) {
+    headerLeft.push(chunk(" · ", { color: PALETTE.dim, background: rowBg }));
+    headerLeft.push(chunk(tag.text, { color: tag.color, background: rowBg }));
+  }
+  if (expanded) {
+    headerLeft.push(chunk(" ▾", { color: PALETTE.dim, background: rowBg }));
+  }
+
+  const todaySummary =
+    harness.localTokens !== null
+      ? `today ${formatTokenCount(harness.localTokens.today.totalTokens)} (${formatTokenCount(harness.localTokens.today.outputTokens)} out)`
+      : null;
+
+  const leftLen = headerLeft.reduce((sum, c) => sum + c.text.length, 0);
+  const inlineRight = todaySummary !== null && !narrow && leftLen + 2 + todaySummary.length <= width;
+
+  if (inlineRight && todaySummary !== null) {
+    const gap = Math.max(2, width - leftLen - todaySummary.length);
+    headerLeft.push(chunk(" ".repeat(gap), { background: rowBg }));
+    const totalTokenText = formatTokenCount(harness.localTokens!.today.totalTokens);
+    const outTokenText = formatTokenCount(harness.localTokens!.today.outputTokens);
+    headerLeft.push(chunk("today ", { color: PALETTE.dim, background: rowBg }));
+    headerLeft.push(chunk(totalTokenText, { color: PALETTE.mid, background: rowBg }));
+    headerLeft.push(chunk(` (${outTokenText} out)`, { color: PALETTE.dim, background: rowBg }));
+  } else if (rowBg) {
+    const padRight = Math.max(0, width - leftLen);
+    if (padRight > 0) {
+      headerLeft.push(chunk(" ".repeat(padRight), { background: rowBg }));
+    }
+  }
+
+  const lines: TextChunk[][] = [headerLeft];
+
   const primaryBuckets = harness.buckets.filter(b => b.primary !== false);
   const shownBuckets = primaryBuckets.length > 0 ? primaryBuckets : harness.buckets.slice(0, 2);
-
-  const labelWidth = Math.max(4, ...shownBuckets.map(b => Math.min(10, b.label.length)));
   const paces = harness.paces ?? {};
-  const hasPace = shownBuckets.some(b => paces[b.id] !== undefined);
-  const paceCols = hasPace ? (narrow ? 10 : 14) : 0;
-  const fixedCols = 4 + labelWidth + 2 + 2 + 4 + 2 + 10 + paceCols;
+  const labelWidth = Math.max(4, ...shownBuckets.map(b => Math.min(10, b.label.length)));
+
+  const fixedCols = 4 + labelWidth + 2 + 2 + (narrow ? 12 : 20) + 12;
   const barWidth = narrow
-    ? Math.max(6, Math.min(18, width - fixedCols))
-    : Math.max(10, Math.min(28, width - fixedCols));
+    ? Math.max(8, Math.min(16, width - fixedCols))
+    : Math.max(16, Math.min(25, width - fixedCols));
 
   for (const bucket of shownBuckets) {
-    lines.push(formatBucketLine(bucket, paces[bucket.id], barWidth, nowMs, labelWidth, narrow));
+    lines.push(buildBucketChunks(bucket, paces[bucket.id], barWidth, nowMs, labelWidth, narrow));
   }
 
-  if (harness.localTokens !== null) {
-    const t = harness.localTokens.today;
-    const tokenLine = narrow
-      ? `    today ${formatTokenCount(t.totalTokens)} (${formatTokenCount(t.outputTokens)} out)`
-      : `    today ${formatTokenCount(t.totalTokens)}  in ${formatTokenCount(t.inputTokens)} · cache ${formatTokenCount(t.cachedInputTokens)} · out ${formatTokenCount(t.outputTokens)}`;
-    lines.push(tokenLine);
+  if (todaySummary !== null && !inlineRight) {
+    const totalTokenText = formatTokenCount(harness.localTokens!.today.totalTokens);
+    const outTokenText = formatTokenCount(harness.localTokens!.today.outputTokens);
+    lines.push([
+      chunk("    today ", { color: PALETTE.dim }),
+      chunk(totalTokenText, { color: PALETTE.mid }),
+      chunk(` (${outTokenText} out)`, { color: PALETTE.dim }),
+    ]);
   }
 
   if (
@@ -133,7 +334,10 @@ export function formatHarnessLines(
       harness.status === "cached" ||
       harness.status === "missing")
   ) {
-    lines.push(`    ! ${sanitizeTerminalText(harness.error, Math.max(24, width - 8))}`);
+    const errColor = harness.status === "cached" || harness.status === "stale" ? PALETTE.warn : PALETTE.hot;
+    lines.push([
+      chunk(`    ! ${sanitizeTerminalText(harness.error, Math.max(24, width - 8))}`, { color: errColor }),
+    ]);
   }
 
   if (expanded) {
@@ -144,13 +348,20 @@ export function formatHarnessLines(
         labelWidth,
         ...secondaryBuckets.map(b => Math.min(14, b.label.length)),
       );
-      const detailBarWidth = Math.max(6, Math.min(20, width - (4 + detailLabelWidth + 18 + paceCols)));
+      const detailFixed = 4 + detailLabelWidth + 2 + 2 + (narrow ? 12 : 20) + 12;
+      const detailBarWidth = narrow
+        ? Math.max(6, Math.min(14, width - detailFixed))
+        : Math.max(12, Math.min(22, width - detailFixed));
       for (const bucket of secondaryBuckets) {
         if (bucket.group !== currentGroup) {
           currentGroup = bucket.group;
-          lines.push(`    · ${sanitizeTerminalText(bucket.group, Math.max(20, width - 8))}`);
+          lines.push([
+            chunk(`    · ${sanitizeTerminalText(bucket.group, Math.max(20, width - 8))}`, {
+              color: PALETTE.dim,
+            }),
+          ]);
         }
-        lines.push(formatBucketLine(bucket, paces[bucket.id], detailBarWidth, nowMs, detailLabelWidth, narrow));
+        lines.push(buildBucketChunks(bucket, paces[bucket.id], detailBarWidth, nowMs, detailLabelWidth, narrow));
       }
     }
 
@@ -170,29 +381,49 @@ export function formatHarnessLines(
       if (!pace) continue;
       const collides = (labelGroups.get(bucket.label)?.size ?? 0) > 1;
       const detailLabel = collides ? `${bucket.group} ${bucket.label}` : bucket.label;
-      lines.push(`    ${formatPaceDetail(detailLabel, pace)}`);
-    }
-
-    if (harness.credits) {
-      lines.push(`    credits ${sanitizeTerminalText(harness.credits, 40)}`);
+      lines.push([chunk(`        ${formatPaceDetail(detailLabel, pace)}`, { color: PALETTE.dim })]);
     }
 
     if (harness.localTokens && harness.localTokens.byModel.length > 0) {
       for (const item of harness.localTokens.byModel.slice(0, 5)) {
-        lines.push(
-          `    · ${sanitizeTerminalText(item.model, 32)}  ${formatTokenCount(item.totalTokens)} (${formatTokenCount(item.outputTokens)} out)`,
-        );
+        lines.push([
+          chunk(
+            `        · ${sanitizeTerminalText(item.model, 32)}  ${formatTokenCount(item.totalTokens)} (${formatTokenCount(item.outputTokens)} out)`,
+            { color: PALETTE.dim },
+          ),
+        ]);
       }
     }
 
-    const updatedAge = formatAge(harness.lastSuccessAtMs, nowMs);
-    lines.push(`    src ${harness.source} · updated ${updatedAge}`);
+    const metaParts: string[] = [];
+    if (harness.credits) {
+      metaParts.push(`credits ${sanitizeTerminalText(harness.credits, 40)}`);
+    }
+    metaParts.push(`src ${harness.source}`);
+    metaParts.push(`updated ${formatAge(harness.lastSuccessAtMs, nowMs)}`);
+    lines.push([chunk(`        ${metaParts.join(" · ")}`, { color: PALETTE.dim })]);
+
     if (harness.error) {
-      lines.push(`    ! ${sanitizeTerminalText(harness.error, Math.max(24, width - 8))}`);
+      const errColor = harness.status === "cached" || harness.status === "stale" ? PALETTE.warn : PALETTE.hot;
+      lines.push([
+        chunk(`        ! ${sanitizeTerminalText(harness.error, Math.max(24, width - 10))}`, {
+          color: errColor,
+        }),
+      ]);
     }
   }
 
   return lines;
+}
+
+export function formatHarnessLines(
+  harness: HarnessSnapshot,
+  selected: boolean,
+  expanded: boolean,
+  width: number,
+  nowMs: number,
+): string[] {
+  return buildHarnessStyledLines(harness, selected, expanded, width, nowMs).map(lineText);
 }
 
 export function mountDashboard(
@@ -221,7 +452,7 @@ export function mountDashboard(
   const header = new TextRenderable(renderer, {
     id: "tokens-header",
     width: "100%",
-    wrapMode: "word",
+    wrapMode: "none",
     flexShrink: 0,
   });
   body.add(header);
@@ -243,32 +474,60 @@ export function mountDashboard(
       null,
     );
     const headerGlyph = anyRefreshing ? "◌" : "●";
+    const headerGlyphColor = anyRefreshing ? PALETTE.neu : PALETTE.ok;
     const ageLabel = latestSuccess === null ? "—" : formatAge(latestSuccess, state.nowMs);
-    const keys = width < 70 ? "r · ↑↓ · ⏎ · q" : "r refresh · ↑↓ select · ⏎ detail · q quit";
-    const headerLines = [`${headerGlyph} tokens  ${ageLabel}    ${keys}`];
+    const keys = width < 64 ? "r ↑↓ ⏎ q" : "r  ↑↓  ⏎  q";
+
+    const titleLeft = `${headerGlyph} tokens  ${ageLabel}`;
+    const headerGap = Math.max(2, width - titleLeft.length - keys.length);
+    const headerLines: TextChunk[][] = [
+      [
+        chunk(`${headerGlyph} `, { color: headerGlyphColor }),
+        chunk("tokens", { color: PALETTE.hi, isBold: true }),
+        chunk(`  ${ageLabel}`, { color: PALETTE.dim }),
+        chunk(" ".repeat(headerGap), { color: PALETTE.dim }),
+        chunk(keys, { color: PALETTE.dim }),
+      ],
+    ];
     if (state.configWarning) {
-      headerLines.push(`! config: ${state.configWarning}`);
+      headerLines.push([chunk(`! config: ${state.configWarning}`, { color: PALETTE.hot })]);
     }
     if (state.historyWarning) {
-      headerLines.push(`! history: ${state.historyWarning}`);
+      headerLines.push([chunk(`! history: ${state.historyWarning}`, { color: PALETTE.warn })]);
     }
-    header.content = `${headerLines.join("\n")}\n`;
+    headerLines.push([chunk("", { color: PALETTE.dim })]);
+    header.content = joinStyledLines(headerLines);
 
     if (state.harnesses.length === 0) {
-      content.content = "No harnesses configured.";
+      content.content = joinStyledLines([[chunk("No harnesses configured.", { color: PALETTE.dim })]]);
       return;
     }
 
-    const blocks = state.harnesses.map((harness, idx) =>
-      formatHarnessLines(
-        harness,
-        idx === state.selectedIndex,
-        Boolean(state.expanded[harness.name]),
-        width,
-        state.nowMs,
-      ).join("\n"),
-    );
-    content.content = blocks.join("\n\n");
+    const bodyLines: TextChunk[][] = [];
+    for (let idx = 0; idx < state.harnesses.length; idx++) {
+      if (idx > 0) {
+        bodyLines.push([chunk("", { color: PALETTE.dim })]);
+      }
+      const harness = state.harnesses[idx]!;
+      bodyLines.push(
+        ...buildHarnessStyledLines(
+          harness,
+          idx === state.selectedIndex,
+          Boolean(state.expanded[harness.name]),
+          width,
+          state.nowMs,
+        ),
+      );
+    }
+
+    if (width >= 50) {
+      bodyLines.push([chunk("", { color: PALETTE.dim })]);
+      bodyLines.push([
+        chunk("  ━━ used   ▓▓ p25–p75   ◆ median   │ linear pace", { color: PALETTE.dim }),
+      ]);
+    }
+
+    content.content = joinStyledLines(bodyLines);
   };
 
   const dispatch = (action: DashboardAction) => {
