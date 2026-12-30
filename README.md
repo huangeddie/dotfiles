@@ -3,7 +3,19 @@
 Personal dotfiles managed with [chezmoi](https://www.chezmoi.io/). Reference the
 chezmoi skill for more info.
 
-Avoid and proactively delete tautological tests.
+## Tautological tests
+
+Avoid and proactively delete tests that only repeat what a source file says.
+Ask **what bug would this test catch?**
+
+[Commit `09d3da2`](https://github.com/huangeddie/dotfiles/commit/09d3da2f329895ef8fd0abededc5047cc25a0d61)
+removed a test that searched the `maintain` skill’s Markdown for exact ledger
+labels and reply instructions. It failed when the old format was retired and
+could pass even if the skill never produced a usable audit.
+
+The same commit removed `expect(DEFAULT_INTERVAL_SECONDS).toBe(60)` and kept
+the check that `parseArgs([])` returns a 60-second interval. That check catches
+a parser that ignores the default, even when the constant is correct.
 
 ## Machine roles
 
