@@ -129,6 +129,7 @@ a() {
 }
 
 alias ad='a "dispatch open"'
+alias adf='ad --fast'
 
 # Multiplexer clients can be remote even when their panes lack SSH variables.
 # Send copies through the terminal in Rex, including local panes.

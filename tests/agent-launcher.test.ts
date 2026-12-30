@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -437,9 +437,19 @@ describe("parseCliArgs", () => {
     });
   });
 
+  test("fast flags work before or after a prompt and stay literal after --", () => {
+    expect(parseCliArgs(["-f"])).toMatchObject({ fast: true, interactive: true });
+    expect(parseCliArgs(["dispatch open", "--fast"])).toMatchObject({
+      fast: true, interactive: false, prompt: "dispatch open",
+    });
+    const literal = parseCliArgs(["--", "--fast"]);
+    expect(literal.prompt).toBe("--fast");
+    expect(literal.fast).toBeFalsy();
+  });
+
   test("parses --list alone and rejects it with a prompt or other options", () => {
     expect(parseCliArgs(["--list"])).toEqual({ mode: "list" });
-    for (const extra of ["-c", "--dry-run", "fix it"]) {
+    for (const extra of ["-c", "--fast", "--dry-run", "fix it"]) {
       expect(() => parseCliArgs(["--list", extra])).toThrow(/--list takes no other/);
     }
   });
@@ -602,6 +612,44 @@ describe("selectAgent", () => {
       "--",
       "-fix\nline 2",
     ]);
+  });
+
+  test("fast launches select Codex with a fast profile while ordinary launches retain their profile", () => {
+    const config = join(import.meta.dir, "..", "dot_config", "agent-launcher", "config.toml");
+    const harnesses = parseConfig(readFileSync(config, "utf8"));
+    const deps = {
+      which: fakeWhich(["agy", "claude", "codex"]),
+      rng: () => 0,
+    };
+    const fast = selectAgent(harnesses, "dispatch open", deps, { fast: true });
+    expect(fast.argv).toEqual([
+      "codex", "--model", expect.any(String), "--profile", "high-fast",
+      "exec", "--skip-git-repo-check", "--", "dispatch open",
+    ]);
+    expect(selectAgent(harnesses, undefined, deps, { fast: true }).argv).toEqual([
+      "codex", "--model", expect.any(String), "--profile", "high-fast",
+    ]);
+    const codexOnly = { ...deps, which: fakeWhich(["codex"]) };
+    expect(selectAgent(harnesses, undefined, codexOnly).argv).toEqual([
+      "codex", "--model", expect.any(String), "--profile", "high",
+    ]);
+  });
+
+  test("fast mode refuses unsupported agents instead of launching at normal speed or switching on continue", () => {
+    const { store } = fakeSessionStore({
+      "/work": { cwd: "/work", harness: "agy", model: "gemini-4-neon-high", updatedAt: "2026-12-29" },
+    });
+    const deps: SelectorDeps = {
+      which: fakeWhich(["agy", "claude"]),
+      rng: sequenceRng([0, 0]),
+      cwd: "/work",
+      realpath: p => p,
+      sessionStore: store,
+    };
+    expect(() => selectAgent(sampleHarnesses, "go", deps, { fast: true })).toThrow(/fast mode/i);
+    expect(() =>
+      selectAgent(sampleHarnesses, undefined, deps, { fast: true, continueSession: true }),
+    ).toThrow(/agy.*fast mode/i);
   });
 
   test("skips harnesses without one-shot config in one-shot mode while keeping them for interactive", () => {

@@ -20,6 +20,7 @@ export interface HarnessConfig {
   printPromptFlag?: string;
   continueFlag?: Flag;
   effortFlag?: string;
+  fastProfile?: string;
   trustSettingsFlag?: string;
   trustedRoots?: string[];
   readOnlyArgs?: string[];
@@ -33,10 +34,8 @@ export interface Selection {
   argv: string[];
 }
 
-export interface ParsedArgs {
+export interface ParsedArgs extends SelectOptions {
   mode: "launch" | "dry-run" | "list" | "help";
-  interactive?: boolean;
-  continueSession?: boolean;
   prompt?: string;
 }
 
@@ -56,6 +55,7 @@ export interface SessionStore {
 export interface SelectOptions {
   interactive?: boolean;
   continueSession?: boolean;
+  fast?: boolean;
 }
 
 export interface SelectorDeps {
@@ -83,7 +83,7 @@ export class UsageError extends Error {
 }
 
 const USAGE_TEXT = [
-  "Usage: a [--list] [--dry-run] [-c|--continue] [-i|--interactive] [--] [prompt]",
+  "Usage: a [--list] [--dry-run] [-c|--continue] [-f|--fast] [-i|--interactive] [--] [prompt]",
   "",
   "Launch a random installed AI coding harness and model from TOML config.",
   "With no prompt, starts an interactive session.",
@@ -91,6 +91,7 @@ const USAGE_TEXT = [
   "",
   "Options:",
   "  -c, --continue     Continue the last interactive session recorded for this directory",
+  "  -f, --fast         Use a configured fast profile for this launch (may increase usage)",
   "  -i, --interactive  Start an interactive session with the given initial prompt",
   "  --list             List the configured harnesses, their models, and PATH availability",
   "  --dry-run          Print the selected harness, model, and command without launching",
@@ -131,6 +132,7 @@ const ALLOWED_HARNESS_KEYS = new Set([
   "print_prompt_flag",
   "continue_flag",
   "effort_flag",
+  "fast_profile",
   "trust_settings_flag",
   "trusted_roots",
   "read_only_args",
@@ -297,6 +299,12 @@ export function parseConfig(tomlSource: string): HarnessConfig[] {
       effortFlag,
       models,
     };
+    if (raw.fast_profile !== undefined) {
+      if (effortFlag === undefined) {
+        throw new Error(`Invalid config: harnesses.${name}.fast_profile requires effort_flag`);
+      }
+      harness.fastProfile = requireNonEmptyString(raw.fast_profile, `harnesses.${name}.fast_profile`);
+    }
     if (trustSettingsFlag !== undefined && trustedRoots !== undefined) {
       harness.trustSettingsFlag = trustSettingsFlag;
       harness.trustedRoots = trustedRoots;
@@ -313,6 +321,7 @@ export function parseCliArgs(args: string[]): ParsedArgs {
   let list = false;
   let interactiveFlag = false;
   let continueSession = false;
+  let fast = false;
   let endOfOptions = false;
   let prompt: string | undefined;
 
@@ -341,6 +350,10 @@ export function parseCliArgs(args: string[]): ParsedArgs {
         continueSession = true;
         continue;
       }
+      if (arg === "-f" || arg === "--fast") {
+        fast = true;
+        continue;
+      }
       if (arg.startsWith("-") && arg !== "-") {
         throw new UsageError(`unknown option: ${arg}`);
       }
@@ -356,7 +369,7 @@ export function parseCliArgs(args: string[]): ParsedArgs {
   }
 
   if (list) {
-    if (dryRun || interactiveFlag || continueSession || prompt !== undefined) {
+    if (dryRun || interactiveFlag || continueSession || fast || prompt !== undefined) {
       throw new UsageError("--list takes no other options or prompt");
     }
     return { mode: "list" };
@@ -370,6 +383,7 @@ export function parseCliArgs(args: string[]): ParsedArgs {
     mode: dryRun ? "dry-run" : "launch",
     interactive: prompt === undefined ? true : interactiveFlag,
     continueSession,
+    ...(fast && { fast }),
     prompt,
   };
 }
@@ -552,11 +566,20 @@ export function selectAgent(
       );
     }
 
-    harness = pickUniform(eligible, deps.rng);
+    const candidates = options?.fast ? eligible.filter(h => h.fastProfile !== undefined) : eligible;
+    if (candidates.length === 0) {
+      throw new Error("no eligible agent harnesses on PATH support fast mode (configure fast_profile)");
+    }
+    harness = pickUniform(candidates, deps.rng);
     model = pickUniform(harness.models, deps.rng);
   }
 
-  const argv = buildArgv(harness, model, { prompt, oneShot: isOneShot, continueSession }, deps);
+  if (options?.fast && !harness.fastProfile) {
+    throw new Error(`recorded harness "${harness.name}" does not support fast mode`);
+  }
+  // Keep the actual effort in session state so a later -c doesn't opt in to fast mode.
+  const launchModel = options?.fast ? { ...model, effort: harness.fastProfile } : model;
+  const argv = buildArgv(harness, launchModel, { prompt, oneShot: isOneShot, continueSession }, deps);
   return { harness, model: model.name, effort: model.effort, argv };
 }
 
@@ -742,10 +765,7 @@ if (import.meta.main) {
         realpath: realpathSync,
         sessionStore,
       },
-      {
-        interactive: parsed.interactive,
-        continueSession: parsed.continueSession,
-      },
+      parsed,
     );
 
     if (parsed.mode === "dry-run") {

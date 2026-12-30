@@ -36,6 +36,9 @@ export AGENT_LAUNCHER_STATE_DIR="$tmp_dir/state"
 unset AGENT_LAUNCHER_CONFIG REX_BLOCK REX_SESSION PI_CLIPBOARD_OSC52 FAKE_HARNESS_EXIT FAKE_LOG
 
 . "$repo_dir/dot_bash_aliases"
+if [ -n "${BASH_VERSION:-}" ]; then
+  shopt -s expand_aliases
+fi
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 typeset -f a >/dev/null || fail 'a shell function is missing'
@@ -100,6 +103,24 @@ TOML
 cat > "$tmp_dir/configs/malformed.toml" <<'TOML'
 [harnesses.broken
 TOML
+
+test_dispatch_aliases_keep_the_prompt_and_only_request_fast_mode_when_asked() (
+  export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/dispatch.toml"
+  cat > "$AGENT_LAUNCHER_CONFIG" <<'TOML'
+[harnesses.codex]
+command = "fake-codex"
+effort_flag = "--profile"
+fast_profile = "high-fast"
+print_flag = ["exec", "--skip-git-repo-check"]
+models = [{ name = "test-model", effort = "high" }]
+TOML
+  create_fake_harness fake-codex
+  normal="command: fake-codex --model test-model --profile high exec --skip-git-repo-check -- 'dispatch open'"
+  fast="command: fake-codex --model test-model --profile high-fast exec --skip-git-repo-check -- 'dispatch open'"
+  [ "$(ad --dry-run | tail -1)" = "$normal" ] || fail 'ad changed its default dispatch'
+  [ "$(ad --fast --dry-run | tail -1)" = "$fast" ] || fail 'ad --fast did not request fast dispatch'
+  [ "$(adf --dry-run | tail -1)" = "$fast" ] || fail 'adf did not request fast dispatch'
+)
 
 test_launches_available_harness_prints_stderr_notice_and_propagates_exit_code() (
   export AGENT_LAUNCHER_CONFIG="$tmp_dir/configs/agy.toml"
@@ -309,6 +330,7 @@ test_unwritable_state_dir_warns_without_blocking_interactive_launch() (
   esac
 )
 
+test_dispatch_aliases_keep_the_prompt_and_only_request_fast_mode_when_asked
 test_launches_available_harness_prints_stderr_notice_and_propagates_exit_code
 test_one_shot_and_interactive_prompts_preserve_complex_text_and_stdout_isolation
 test_continue_reuses_recorded_harness_across_symlinks_and_ignores_one_shot_and_dry_run

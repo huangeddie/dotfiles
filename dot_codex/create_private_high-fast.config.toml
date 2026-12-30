@@ -1,0 +1,3 @@
+# Keep the launcher's high reasoning effort when requesting fast service.
+model_reasoning_effort = "high"
+service_tier = "fast"
