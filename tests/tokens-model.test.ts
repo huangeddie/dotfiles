@@ -80,14 +80,14 @@ const sampleLocalTokens: LocalTokenUsage = {
 
 describe("tokens model", () => {
   test("parseArgs_defaults_to_60s_interval_without_help", () => {
-    expect(parseArgs([])).toEqual({ help: false, record: false, backfill: false, intervalSeconds: 60 });
+    expect(parseArgs([])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 });
   });
 
   test("parseArgs_accepts_interval_and_help_and_rejects_invalid_values", () => {
-    expect(parseArgs(["--interval", "30"])).toEqual({ help: false, record: false, backfill: false, intervalSeconds: 30 });
-    expect(parseArgs(["--interval=15"])).toEqual({ help: false, record: false, backfill: false, intervalSeconds: 15 });
-    expect(parseArgs(["--help"])).toEqual({ help: true, record: false, backfill: false, intervalSeconds: 60 });
-    expect(parseArgs(["-h"])).toEqual({ help: true, record: false, backfill: false, intervalSeconds: 60 });
+    expect(parseArgs(["--interval", "30"])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 30 });
+    expect(parseArgs(["--interval=15"])).toEqual({ help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 15 });
+    expect(parseArgs(["--help"])).toEqual({ help: true, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 });
+    expect(parseArgs(["-h"])).toEqual({ help: true, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 });
     expect(() => parseArgs(["--interval"])).toThrow();
     expect(() => parseArgs(["--interval", "0"])).toThrow();
     expect(() => parseArgs(["--interval", "-5"])).toThrow();
@@ -98,16 +98,30 @@ describe("tokens model", () => {
   });
 
   test("parseArgs_supports_record_and_rejects_record_with_interval", () => {
-    expect(parseArgs(["--record"])).toEqual({ help: false, record: true, backfill: false, intervalSeconds: 60 });
+    expect(parseArgs(["--record"])).toEqual({ help: false, record: true, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 });
     expect(() => parseArgs(["--record", "--interval", "30"])).toThrow();
     expect(() => parseArgs(["--interval", "30", "--record"])).toThrow();
   });
 
   test("parseArgs_supports_backfill_and_rejects_conflicts_with_record_or_interval", () => {
-    expect(parseArgs(["--backfill"])).toEqual({ help: false, record: false, backfill: true, intervalSeconds: 60 });
+    expect(parseArgs(["--backfill"])).toEqual({ help: false, record: false, backfill: true, sync: false, exportHistory: false, intervalSeconds: 60 });
     expect(() => parseArgs(["--backfill", "--record"])).toThrow();
     expect(() => parseArgs(["--backfill", "--interval", "30"])).toThrow();
     expect(() => parseArgs(["--interval", "30", "--backfill"])).toThrow();
+  });
+
+  test("parseArgs_supports_sync_and_export_and_rejects_conflicts", () => {
+    const none = { help: false, record: false, backfill: false, sync: false, exportHistory: false, intervalSeconds: 60 };
+    expect(parseArgs(["--sync"])).toEqual({ ...none, sync: true });
+    expect(parseArgs(["--export"])).toEqual({ ...none, exportHistory: true });
+
+    const modes = ["--record", "--backfill", "--sync", "--export"];
+    for (const mode of modes) {
+      expect(() => parseArgs([mode, "--interval", "30"])).toThrow(mode);
+      for (const other of modes.filter(m => m !== mode)) {
+        expect(() => parseArgs([mode, other])).toThrow("cannot be combined");
+      }
+    }
   });
 
   test("formatPaceCompact_and_formatPaceDetail_render_under_over_neutral_and_cold_start", () => {
@@ -696,6 +710,16 @@ describe("tokens model", () => {
     expect(warned.selectedIndex).toBe(1);
     expect(warned.expanded).toEqual({ claude: true });
     expect(warned.configWarning).toBe("Invalid TOML at line 4");
+  });
+
+  test("updateDashboard_preserves_syncWarning_across_configReload_and_clears_it_on_success", () => {
+    const available = new Set(["agy", "claude", "codex"]);
+    let state = createInitialState(sampleHarnesses, available, 1_000);
+    state = updateDashboard(state, { type: "syncWarning", message: "Mac Mini: unreachable" });
+    state = updateDashboard(state, { type: "configReload", harnesses: sampleHarnesses, available, nowMs: 2_000 });
+    expect(state.syncWarning).toBe("Mac Mini: unreachable");
+    state = updateDashboard(state, { type: "syncWarning", message: null });
+    expect(state.syncWarning).toBeNull();
   });
 
   test("updateDashboard_preserves_historyWarning_across_configReload_and_updates_paces", () => {

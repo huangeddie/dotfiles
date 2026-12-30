@@ -492,6 +492,9 @@ export function mountDashboard(
     if (state.historyWarning) {
       warningLines.push([chunk(`! history: ${state.historyWarning}`, { color: PALETTE.warn })]);
     }
+    if (state.syncWarning) {
+      warningLines.push([chunk(`! sync: ${state.syncWarning}`, { color: PALETTE.warn })]);
+    }
 
     const headerLines: TextChunk[][] = [
       [

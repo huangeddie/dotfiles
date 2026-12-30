@@ -170,7 +170,12 @@ export async function syncHistory(deps: {
   const readJson = async (...args: string[]) =>
     JSON.parse(requireSuccess(await runner.run({ argv: ["rex", ...args], timeoutMs: REQUEST_TIMEOUT_MS })));
 
-  const [self, listing] = await Promise.all([readJson("whoami", "--json"), readJson("hosts", "--json")]);
+  const [self, listing] = await Promise.all([
+    readJson("whoami", "--json"),
+    readJson("hosts", "--json"),
+  ]).catch(cause => {
+    throw new Error(`local Rex server: ${(cause as Error).message}`);
+  });
   const labels: string[] = listing.hosts.map((entry: { host: { label: string } }) => entry.host.label);
 
   const identified = await Promise.all(

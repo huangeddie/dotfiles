@@ -84,6 +84,17 @@ live upstream source:
   and launch `tokens`: confirm the TUI still opens, displays `! history:` in the
   header, and continues showing linear pace fallback.
 
+## Cross-Machine Sync
+
+- Run `tokens --sync` twice. Confirm it prints one line per other machine and
+  that the second run leaves the window and bin counts unchanged.
+- Run it with one machine asleep. Confirm the others still merge, only that
+  machine is reported, and the exit status is nonzero.
+- Open `tokens` and use the keys during the sync. Input should not pause. With
+  a machine asleep, confirm `! sync:` names it and the dashboard keeps working.
+- Quit during a sync. After two minutes, confirm that
+  `rex -S HOST ls | grep tokens-sync` finds nothing on any machine.
+
 ## Cross-Platform Verification
 
 - Verify separately on Linux (`~/.claude/.credentials.json`) and macOS (Keychain

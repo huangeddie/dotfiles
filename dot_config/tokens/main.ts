@@ -1,5 +1,7 @@
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
+import type { Socket } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { CliRenderer, CliRendererErrorEvent, CliRendererHandlerErrorEvent } from "@opentui/core";
@@ -39,8 +41,12 @@ import {
   type HarnessSnapshot,
   type HistoryWarningState,
 } from "./model";
+import { encodeHistory, syncHistory } from "./sync";
 
-const HELP = `Usage: tokens [--interval SECONDS] [--record | --backfill] [--help]
+/** Exit status of --sync when no other machine is configured. */
+const NO_PEERS_EXIT_CODE = 3;
+
+const HELP = `Usage: tokens [--interval SECONDS] [--record | --backfill | --sync | --export] [--help]
 
 Live terminal dashboard for quota capacity and local token usage across the
 harnesses configured for \`a\` (~/.config/agent-launcher/config.toml).
@@ -49,6 +55,8 @@ Options:
   --interval SECONDS  Remote quota poll interval in seconds (default: ${DEFAULT_INTERVAL_SECONDS})
   --record            Poll once without opening the TUI and record live quota history
   --backfill          Import historical Codex quota snapshots from local session logs
+  --sync              Merge quota history from your other Rex machines into this one
+  --export            Print this machine's quota history for another machine's --sync
   -h, --help          Show help without opening the terminal UI
 
 Keys:
@@ -218,6 +226,54 @@ async function runRecordOnce(
   }
 }
 
+async function runSyncOnce(store: HistoryStore): Promise<void> {
+  if (Bun.which("rex") === null) {
+    throw new Error("--sync needs rex on PATH");
+  }
+  // Ctrl+C also reaches the rex children. Unwind instead of exiting so that remote sessions get closed.
+  process.on("SIGINT", () => {
+    process.exitCode = 130;
+  });
+  const results = await syncHistory({ runner: createBunProcessRunner(new Set()), store });
+  if (results.length === 0) {
+    console.error("no other Rex hosts");
+    process.exitCode ??= NO_PEERS_EXIT_CODE;
+  }
+  for (const { label, windows, error } of results) {
+    const name = sanitizeTerminalText(label, 32);
+    if (error === null) {
+      console.log(`${name}: ${windows} windows`);
+    } else {
+      console.error(`${name}: ${sanitizeTerminalText(error, 80)}`);
+      process.exitCode ??= 1;
+    }
+  }
+}
+
+/**
+ * Runs --sync in its own process so the UI stays responsive, and so quitting
+ * the dashboard does not interrupt closing the sessions it opened on peers.
+ */
+function startBackgroundSync(onDone: (warning: string | null) => void): void {
+  const child = spawn(process.execPath, ["--no-install", Bun.main, "--sync"], {
+    detached: true,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let errors = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (text: string) => {
+    errors += text;
+  });
+  child.on("error", error => onDone(error.message));
+  child.on("close", code => {
+    const succeeded = code === 0 || code === NO_PEERS_EXIT_CODE;
+    onDone(succeeded ? null : errors.trim().split("\n").join(" · ") || "sync failed");
+  });
+  // The pipe holds the event loop open separately from the process itself.
+  child.unref();
+  (child.stderr as Socket).unref();
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(Bun.argv.slice(2));
   if (options.help) {
@@ -234,7 +290,7 @@ async function main(): Promise<void> {
 
   const fs = createRealFileSystem();
 
-  if (options.backfill) {
+  if (options.backfill || options.sync || options.exportHistory) {
     const store = createSqliteHistoryStore(historyDbPath);
     try {
       const summary = await backfillCodexSessions({
@@ -243,9 +299,15 @@ async function main(): Promise<void> {
         store,
         nowMs: Date.now(),
       });
-      console.log(
-        `codex backfill: ${summary.scannedFiles} files · ${summary.windowsRecorded} windows · ${summary.samplesRecorded} bin samples`,
-      );
+      if (options.exportHistory) {
+        console.log(encodeHistory(store.exportWindows()));
+      } else if (options.sync) {
+        await runSyncOnce(store);
+      } else {
+        console.log(
+          `codex backfill: ${summary.scannedFiles} files · ${summary.windowsRecorded} windows · ${summary.samplesRecorded} bin samples`,
+        );
+      }
     } finally {
       store.close();
     }
@@ -466,13 +528,12 @@ async function main(): Promise<void> {
       );
     };
 
-    const triggerLocalRefresh = () => {
-      if (finished) return;
+    const refreshPaces = (force: boolean) => {
       const nowMs = Date.now();
       for (const harness of controller.getState().harnesses) {
         if (harness.buckets.length === 0) continue;
         const currentPaces = harness.paces ?? {};
-        const needsUpdate = harness.buckets.some(bucket => {
+        const needsUpdate = force || harness.buckets.some(bucket => {
           const progress = computeWindowProgress(bucket, nowMs);
           const prevPace = currentPaces[bucket.id];
           if (progress === null) return prevPace !== undefined;
@@ -490,6 +551,11 @@ async function main(): Promise<void> {
           controller.dispatch({ type: "pacesUpdate", harnessName: harness.name, paces });
         }
       }
+    };
+
+    const triggerLocalRefresh = () => {
+      if (finished) return;
+      refreshPaces(false);
       void coordinator.refreshLocal(currentHarnesses, (harnessName, localTokens) => {
         if (!finished) {
           controller.dispatch({ type: "localTokensResult", harnessName, localTokens, nowMs: Date.now() });
@@ -498,6 +564,13 @@ async function main(): Promise<void> {
     };
 
     triggerRemoteRefresh();
+    if (Bun.which("rex") !== null) {
+      startBackgroundSync(warning => {
+        if (finished) return;
+        controller.dispatch({ type: "syncWarning", message: warning });
+        refreshPaces(true);
+      });
+    }
     intervals.push(setInterval(triggerRemoteRefresh, options.intervalSeconds * 1_000));
     intervals.push(setInterval(triggerLocalRefresh, LOCAL_REFRESH_SECONDS * 1_000));
     intervals.push(

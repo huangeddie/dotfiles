@@ -8,6 +8,8 @@ export interface ParsedArgs {
   help: boolean;
   record: boolean;
   backfill: boolean;
+  sync: boolean;
+  exportHistory: boolean;
   intervalSeconds: number;
 }
 
@@ -77,6 +79,7 @@ export interface DashboardState {
   nowMs: number;
   configWarning: string | null;
   historyWarning: string | null;
+  syncWarning: string | null;
 }
 
 export type DashboardAction =
@@ -89,7 +92,8 @@ export type DashboardAction =
   | { type: "tick"; nowMs: number }
   | { type: "configReload"; harnesses: readonly HarnessConfig[]; available: ReadonlySet<string>; nowMs: number }
   | { type: "configWarning"; message: string | null }
-  | { type: "historyWarning"; message: string | null };
+  | { type: "historyWarning"; message: string | null }
+  | { type: "syncWarning"; message: string | null };
 
 function parsePositiveInteger(raw: string, flag: string): number {
   if (!/^[1-9]\d*$/.test(raw)) {
@@ -104,8 +108,7 @@ function parsePositiveInteger(raw: string, flag: string): number {
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   let help = false;
-  let record = false;
-  let backfill = false;
+  const modes = new Set<string>();
   let intervalSet = false;
   let intervalSeconds = DEFAULT_INTERVAL_SECONDS;
   let endOfOptions = false;
@@ -121,12 +124,8 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
         help = true;
         continue;
       }
-      if (arg === "--record") {
-        record = true;
-        continue;
-      }
-      if (arg === "--backfill") {
-        backfill = true;
+      if (arg === "--record" || arg === "--backfill" || arg === "--sync" || arg === "--export") {
+        modes.add(arg);
         continue;
       }
       if (arg === "--interval") {
@@ -152,18 +151,20 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   }
 
   if (!help) {
-    if (record && backfill) {
-      throw new Error("--backfill cannot be combined with --record");
-    }
-    if (record && intervalSet) {
-      throw new Error("--record cannot be combined with --interval");
-    }
-    if (backfill && intervalSet) {
-      throw new Error("--backfill cannot be combined with --interval");
+    const [mode, conflict = intervalSet ? "--interval" : undefined] = modes;
+    if (mode !== undefined && conflict !== undefined) {
+      throw new Error(`${mode} cannot be combined with ${conflict}`);
     }
   }
 
-  return { help, record, backfill, intervalSeconds };
+  return {
+    help,
+    record: modes.has("--record"),
+    backfill: modes.has("--backfill"),
+    sync: modes.has("--sync"),
+    exportHistory: modes.has("--export"),
+    intervalSeconds,
+  };
 }
 
 const ANSI_OSC_PATTERN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -444,6 +445,7 @@ export function createInitialState(
     nowMs,
     configWarning: null,
     historyWarning: null,
+    syncWarning: null,
   };
 }
 
@@ -607,6 +609,12 @@ export function updateDashboard(state: DashboardState, action: DashboardAction):
       return {
         ...state,
         historyWarning: action.message === null ? null : sanitizeTerminalText(action.message, 160),
+      };
+
+    case "syncWarning":
+      return {
+        ...state,
+        syncWarning: action.message === null ? null : sanitizeTerminalText(action.message, 160),
       };
   }
 }

@@ -119,3 +119,35 @@ bf_out_2=$(
   sh "$launcher" --backfill </dev/null 2>&1
 )
 grep -Fq '1 windows' <<<"$bf_out_2" || fail "second --backfill run failed: $bf_out_2"
+
+# 10. --export runs headless, imports local Codex logs, and prints a payload.
+export_out=$(
+  XDG_CONFIG_HOME="$headless_xdg" \
+  CODEX_HOME="$fake_codex" \
+  TOKENS_HISTORY_DB="$test_root/state/export.sqlite" \
+  sh "$launcher" --export </dev/null
+)
+grep -Eq '^TOKENS-HISTORY:1:.+:END$' <<<"$export_out" || fail "--export printed no payload: $export_out"
+
+# 11. --sync runs headless and has its own exit status when there is nothing to sync with.
+fake_bin="$test_root/bin"
+mkdir -p "$fake_bin"
+cat >"$fake_bin/rex" <<'SH'
+#!/bin/sh
+case "$1" in
+  whoami) echo '{"host_id":"local"}' ;;
+  hosts) echo '{"hosts":[]}' ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$fake_bin/rex"
+status=0
+sync_out=$(
+  PATH="$fake_bin:$PATH" \
+  XDG_CONFIG_HOME="$headless_xdg" \
+  CODEX_HOME="$fake_codex" \
+  TOKENS_HISTORY_DB="$test_root/state/sync.sqlite" \
+  sh "$launcher" --sync </dev/null 2>&1
+) || status=$?
+[ "$status" -eq 3 ] || fail "--sync without hosts exited $status, expected 3: $sync_out"
+grep -Fq 'no other Rex hosts' <<<"$sync_out" || fail "--sync did not explain the missing hosts: $sync_out"
