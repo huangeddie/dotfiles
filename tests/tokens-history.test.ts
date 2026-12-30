@@ -14,6 +14,7 @@ import {
   parseWindowDurationMs,
   resolveHistoryDbPath,
   runRecordBatch,
+  type BackfillWindowRecord,
   type HistoryStore,
 } from "../dot_config/tokens/history";
 import type { HarnessSnapshot, QuotaBucket } from "../dot_config/tokens/model";
@@ -54,6 +55,34 @@ function makeSnapshot(
     refreshing: false,
     ...overrides,
   };
+}
+
+const CODEX_RESET_MS = Date.parse("2026-12-26T05:00:00Z");
+
+/** Builds a codex:primary window from [bin, usedPercent, sampledAtMs] readings. */
+function makeWindow(
+  readings: readonly (readonly [number, number, number])[],
+  overrides: Partial<BackfillWindowRecord> = {},
+): BackfillWindowRecord {
+  return {
+    harness: "codex",
+    bucketId: "codex:primary",
+    windowKind: "5h",
+    durationMs: FIVE_HOURS_MS,
+    resetAtMs: CODEX_RESET_MS,
+    bins: new Map(readings.map(([bin, usedPercent, sampledAtMs]) => [bin, { usedPercent, sampledAtMs }])),
+    ...overrides,
+  };
+}
+
+function importInto(...batches: BackfillWindowRecord[][]): BackfillWindowRecord[] {
+  const store = createSqliteHistoryStore(":memory:");
+  try {
+    for (const batch of batches) store.importWindows(batch);
+    return store.exportWindows();
+  } finally {
+    store.close();
+  }
 }
 
 describe("tokens history", () => {
@@ -361,6 +390,8 @@ describe("tokens history", () => {
         throw new Error("SQLITE_READONLY: attempt to write a readonly database");
       },
       recordWindowBins() { return 0; },
+      exportWindows() { return []; },
+      importWindows() { return 0; },
       getHistoricalBinUsedPercents() { return []; },
       computePaces() { return {}; },
       close() {},
@@ -637,6 +668,86 @@ describe("tokens history", () => {
       // Bin 12 (never observed live) SHOULD receive the synthetic 46% carry-forward
       const bin12Pace = store.computePaces("codex", [probeBucket], probeReset - FIVE_HOURS_MS * 0.38);
       expect(bin12Pace["codex:primary"]?.historicalMedian).toBe(46);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("sqliteHistoryStore_excludes_weekly_windows_from_5h_baseline_under_same_bucket_id", () => {
+    const store = createSqliteHistoryStore(":memory:");
+    try {
+      const everyBin = (used: number, at: number) =>
+        Array.from({ length: 20 }, (_, bin) => [bin, used, at] as const);
+      const weekly = [1, 2, 3].map(week => {
+        const resetAtMs = CODEX_RESET_MS - week * SEVEN_DAYS_MS;
+        return makeWindow(everyBin(90, resetAtMs - 1), {
+          windowKind: "weekly",
+          durationMs: SEVEN_DAYS_MS,
+          resetAtMs,
+        });
+      });
+      store.importWindows([...weekly, makeWindow(everyBin(40, CODEX_RESET_MS - 1))]);
+
+      const probeReset = CODEX_RESET_MS + 10 * FIVE_HOURS_MS;
+      const bucket = makeBucket({ id: "codex:primary", resetAt: new Date(probeReset).toISOString() });
+      const progress = computeWindowProgress(bucket, probeReset - FIVE_HOURS_MS / 2)!;
+      expect(store.getHistoricalBinUsedPercents("codex", bucket, progress)).toEqual([40]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("sqliteHistoryStore_keeps_5h_and_weekly_windows_with_same_reset_separate", () => {
+    const at = CODEX_RESET_MS - 60_000;
+    const exported = importInto([
+      makeWindow([[19, 40, at]]),
+      makeWindow([[19, 90, at]], { windowKind: "weekly", durationMs: SEVEN_DAYS_MS }),
+    ]);
+    expect(exported.map(w => [w.windowKind, w.bins.get(19)?.usedPercent])).toEqual([
+      ["5h", 40],
+      ["weekly", 90],
+    ]);
+  });
+
+  test("importWindows_keeps_newest_reading_regardless_of_order", () => {
+    const t5 = CODEX_RESET_MS - FIVE_HOURS_MS * 0.74;
+    const t10 = CODEX_RESET_MS - FIVE_HOURS_MS * 0.49;
+    const a = [makeWindow([[5, 34, t5], [10, 34, t5]])]; // bin 10 carried forward from t5
+    const b = [makeWindow([[10, 100, t10]])];
+    const expected = [makeWindow([[5, 34, t5], [10, 100, t10]])];
+    expect(importInto(a, b)).toEqual(expected);
+    expect(importInto(b, a)).toEqual(expected);
+  });
+
+  test("importWindows_keeps_higher_percentage_when_timestamps_tie", () => {
+    const at = CODEX_RESET_MS - FIVE_HOURS_MS * 0.49;
+    const low = [makeWindow([[10, 40, at]])];
+    const high = [makeWindow([[10, 60, at]])];
+    expect(importInto(low, high)).toEqual(high);
+    expect(importInto(high, low)).toEqual(high);
+  });
+
+  test("importWindows_is_idempotent_and_round_trips_export", () => {
+    const at = CODEX_RESET_MS - FIVE_HOURS_MS * 0.49;
+    const source = importInto([
+      makeWindow([[10, 60, at], [11, 70, at + 1]]),
+      makeWindow([[3, 20, at]], { harness: "claude", bucketId: "five_hour" }),
+    ]);
+    expect(source).toHaveLength(2);
+    expect(importInto(source, source)).toEqual(source);
+  });
+
+  test("importWindows_rolls_back_every_record_when_one_write_fails", () => {
+    const store = createSqliteHistoryStore(":memory:");
+    try {
+      const at = CODEX_RESET_MS - 60_000;
+      expect(() =>
+        store.importWindows([
+          makeWindow([[19, 40, at]]),
+          makeWindow([[19, 40, at]], { harness: null as unknown as string }),
+        ]),
+      ).toThrow();
+      expect(store.exportWindows()).toEqual([]);
     } finally {
       store.close();
     }

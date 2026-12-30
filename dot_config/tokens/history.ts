@@ -47,7 +47,6 @@ export interface BucketPace {
 export interface BackfillBinSample {
   usedPercent: number;
   sampledAtMs: number;
-  synthetic?: boolean;
 }
 
 export interface BackfillWindowRecord {
@@ -68,6 +67,9 @@ export interface BackfillSummary {
 export interface HistoryStore {
   recordLiveSnapshot(snapshot: HarnessSnapshot, nowMs: number): void;
   recordWindowBins(record: BackfillWindowRecord): number;
+  exportWindows(): BackfillWindowRecord[];
+  /** Merges all records or none. Returns the number of windows written. */
+  importWindows(records: readonly BackfillWindowRecord[]): number;
   getHistoricalBinUsedPercents(
     harness: string,
     bucket: QuotaBucket,
@@ -264,13 +266,14 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
 
   const findWindowStmt = db.query<
     { id: number; reset_at_ms: number; max_used_percent: number; last_seen_ms: number },
-    [string, string, number, number]
+    [string, string, number, number, number]
   >(`
     SELECT id, reset_at_ms, max_used_percent, last_seen_ms
     FROM quota_windows
     WHERE harness = ?1
       AND bucket_id = ?2
       AND reset_at_ms BETWEEN ?3 AND ?4
+      AND duration_ms = ?5
     ORDER BY ABS(reset_at_ms - ((?3 + ?4) / 2)) ASC
     LIMIT 1
   `);
@@ -301,24 +304,42 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       sampled_at_ms = excluded.sampled_at_ms
   `);
 
-  const upsertBackfillObservedStmt = db.query<null, [number, number, number, number]>(`
+  // Newest reading wins, so merging is idempotent and independent of order.
+  const mergeSampleStmt = db.query<null, [number, number, number, number]>(`
     INSERT INTO quota_bin_samples (window_id, progress_bin, used_percent, sampled_at_ms)
     VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(window_id, progress_bin) DO UPDATE SET
       used_percent = excluded.used_percent,
       sampled_at_ms = excluded.sampled_at_ms
-    WHERE excluded.sampled_at_ms >= quota_bin_samples.sampled_at_ms
+    WHERE excluded.sampled_at_ms > quota_bin_samples.sampled_at_ms
+       OR (excluded.sampled_at_ms = quota_bin_samples.sampled_at_ms
+           AND excluded.used_percent > quota_bin_samples.used_percent)
   `);
 
-  const insertBackfillSyntheticStmt = db.query<null, [number, number, number, number]>(`
-    INSERT INTO quota_bin_samples (window_id, progress_bin, used_percent, sampled_at_ms)
-    VALUES (?1, ?2, ?3, ?4)
-    ON CONFLICT(window_id, progress_bin) DO NOTHING
+  const exportStmt = db.query<
+    {
+      id: number;
+      harness: string;
+      bucket_id: string;
+      window_kind: string;
+      duration_ms: number;
+      reset_at_ms: number;
+      progress_bin: number;
+      used_percent: number;
+      sampled_at_ms: number;
+    },
+    []
+  >(`
+    SELECT w.id, w.harness, w.bucket_id, w.window_kind, w.duration_ms, w.reset_at_ms,
+           s.progress_bin, s.used_percent, s.sampled_at_ms
+    FROM quota_windows w
+    JOIN quota_bin_samples s ON s.window_id = w.id
+    ORDER BY w.harness, w.bucket_id, w.duration_ms, w.reset_at_ms, w.id, s.progress_bin
   `);
 
   const queryHistoricalBinStmt = db.query<
     { used_percent: number },
-    [string, string, number, number, number]
+    [string, string, number, number, number, number]
   >(`
     SELECT s.used_percent
     FROM quota_bin_samples s
@@ -328,6 +349,7 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       AND s.progress_bin = ?3
       AND w.max_used_percent > 0
       AND ABS(w.reset_at_ms - ?4) > ?5
+      AND w.duration_ms = ?6
   `);
 
   const recordTransaction = db.transaction((snapshot: HarnessSnapshot, nowMs: number) => {
@@ -341,6 +363,7 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
         bucket.id,
         progress.resetAtMs - tolerance,
         progress.resetAtMs + tolerance,
+        progress.durationMs,
       );
 
       let windowId: number;
@@ -375,7 +398,7 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
     }
   });
 
-  const recordWindowBinsTransaction = db.transaction((record: BackfillWindowRecord): number => {
+  const mergeWindow = (record: BackfillWindowRecord): number => {
     if (record.bins.size === 0) return 0;
     let maxUsed = 0;
     let lastSeen = 0;
@@ -392,6 +415,7 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
       record.bucketId,
       record.resetAtMs - tolerance,
       record.resetAtMs + tolerance,
+      record.durationMs,
     );
 
     let windowId: number;
@@ -417,15 +441,16 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
     for (const [bin, sample] of record.bins.entries()) {
       if (bin < 0 || bin > 19) continue;
       const clamped = Math.max(0, Math.min(100, Math.round(sample.usedPercent)));
-      if (sample.synthetic) {
-        insertBackfillSyntheticStmt.run(windowId, bin, clamped, sample.sampledAtMs);
-      } else {
-        upsertBackfillObservedStmt.run(windowId, bin, clamped, sample.sampledAtMs);
-      }
+      mergeSampleStmt.run(windowId, bin, clamped, sample.sampledAtMs);
       upserted++;
     }
     return upserted;
-  });
+  };
+  const recordWindowBinsTransaction = db.transaction(mergeWindow);
+  const importWindowsTransaction = db.transaction(
+    (records: readonly BackfillWindowRecord[]): number =>
+      records.filter(record => mergeWindow(record) > 0).length,
+  );
 
   return {
     recordLiveSnapshot(snapshot: HarnessSnapshot, nowMs: number): void {
@@ -437,6 +462,33 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
 
     recordWindowBins(record: BackfillWindowRecord): number {
       return recordWindowBinsTransaction.immediate(record);
+    },
+
+    exportWindows(): BackfillWindowRecord[] {
+      const windows = new Map<number, BackfillWindowRecord & { bins: Map<number, BackfillBinSample> }>();
+      for (const row of exportStmt.all()) {
+        let window = windows.get(row.id);
+        if (!window) {
+          window = {
+            harness: row.harness,
+            bucketId: row.bucket_id,
+            windowKind: row.window_kind,
+            durationMs: row.duration_ms,
+            resetAtMs: row.reset_at_ms,
+            bins: new Map(),
+          };
+          windows.set(row.id, window);
+        }
+        window.bins.set(row.progress_bin, {
+          usedPercent: row.used_percent,
+          sampledAtMs: row.sampled_at_ms,
+        });
+      }
+      return [...windows.values()];
+    },
+
+    importWindows(records: readonly BackfillWindowRecord[]): number {
+      return importWindowsTransaction.immediate(records);
     },
 
     getHistoricalBinUsedPercents(
@@ -451,6 +503,7 @@ export function createSqliteHistoryStore(dbPath: string): HistoryStore {
         progress.progressBin,
         progress.resetAtMs,
         tolerance,
+        progress.durationMs,
       );
       return rows.map(row => row.used_percent);
     },
@@ -619,7 +672,11 @@ export async function backfillCodexSessions(deps: {
           windowsByBucket.set(bucket.id, list);
         }
 
-        let target = list.find(w => Math.abs(w.resetAtMs - progress.resetAtMs) <= tolerance);
+        let target = list.find(
+          w =>
+            w.durationMs === progress.durationMs &&
+            Math.abs(w.resetAtMs - progress.resetAtMs) <= tolerance,
+        );
         let bin = progress.progressBin;
         if (!target) {
           if (usedPercent === 0) continue;
@@ -672,7 +729,6 @@ export async function backfillCodexSessions(deps: {
             win.bins.set(b, {
               usedPercent: lastSample.usedPercent,
               sampledAtMs: lastSample.sampledAtMs,
-              synthetic: true,
             });
           }
         }
