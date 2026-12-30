@@ -7,7 +7,7 @@ trap 'rm -rf "$test_root"' EXIT
 empty_config="$test_root/empty-config.toml"
 : >"$empty_config"
 override='{"chezmoi":{"os":"linux"},"machineRoles":["base"]}'
-projects=(grain todoist)
+projects=(grain todoist tokens)
 
 fail() {
   echo "$*" >&2

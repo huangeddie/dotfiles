@@ -1,0 +1,22 @@
+{{ template "validate-machine-package-data.tmpl" . }}
+{{- $root := . -}}
+{{- $policy := get $root "packagePolicy" | default dict -}}
+{{- $prefixes := concat (get $policy "deniedPrefixes" | default list) (get $root "blocked_prefixes" | default list) | uniq -}}
+{{- $denied := list -}}
+{{- range $requirement := list "@opentui/core" "bun" -}}
+  {{- range $prefix := $prefixes -}}
+    {{- if hasPrefix $prefix $requirement -}}
+      {{- $denied = append $denied $requirement -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+#!/bin/sh
+# package.json sha256: {{ include "dot_config/tokens/package.json" | sha256sum }}
+# bun.lock sha256: {{ include "dot_config/tokens/bun.lock" | sha256sum }}
+set -eu
+{{ if gt (len $denied) 0 -}}
+echo 'Skipping tokens dependencies: package policy denies {{ $denied | uniq | join ", " }}.'
+{{- else -}}
+{{ template "ensure-bun.sh.tmpl" (dict "purpose" "tokens dependencies" "packageJson" "dot_config/tokens/package.json") -}}
+bun install --cwd "$HOME/.config/tokens" --frozen-lockfile
+{{- end }}

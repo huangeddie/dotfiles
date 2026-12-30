@@ -5,3 +5,4 @@ dot_agents/packages/*/exact_commands/*.toml
 tests/node_modules/
 dot_config/todoist/node_modules/
 dot_config/grain/node_modules/
+dot_config/tokens/node_modules/
