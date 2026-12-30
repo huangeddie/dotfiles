@@ -87,7 +87,9 @@ function statusGlyph(harness: HarnessSnapshot): { glyph: string; color: string }
   }
   switch (harness.status) {
     case "live":
-      return { glyph: "●", color: PALETTE.ok };
+      return harness.inactive
+        ? { glyph: "○", color: PALETTE.dim }
+        : { glyph: "●", color: PALETTE.ok };
     case "cached":
     case "stale":
       return { glyph: "◐", color: PALETTE.warn };

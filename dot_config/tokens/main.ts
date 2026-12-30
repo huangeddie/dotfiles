@@ -6,12 +6,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { CliRenderer, CliRendererErrorEvent, CliRendererHandlerErrorEvent } from "@opentui/core";
 import { parseConfig, resolveConfigPath, type HarnessConfig } from "../agent-launcher/select";
+import { createActivityTracker, readActivity, type ActivityReading } from "./activity";
 import {
   parseClaudeCredentialsJson,
   type ClaudeCredential,
   type ClaudeCredentialStore,
 } from "./collectors/claude";
-import { createRefreshCoordinator, type CollectorContext } from "./collectors/registry";
+import { createRefreshCoordinator, resolveCollectorKind, type CollectorContext } from "./collectors/registry";
 import {
   createBunProcessRunner,
   createFetchHttpClient,
@@ -31,6 +32,7 @@ import {
   type HistoryStore,
 } from "./history";
 import {
+  ACTIVITY_CHECK_SECONDS,
   DEFAULT_INTERVAL_SECONDS,
   LOCAL_REFRESH_SECONDS,
   createInitialState,
@@ -52,7 +54,7 @@ Live terminal dashboard for quota capacity and local token usage across the
 harnesses configured for \`a\` (~/.config/agent-launcher/config.toml).
 
 Options:
-  --interval SECONDS  Remote quota poll interval in seconds (default: ${DEFAULT_INTERVAL_SECONDS})
+  --interval SECONDS  Seconds between quota polls of harnesses in use (default: ${DEFAULT_INTERVAL_SECONDS})
   --record            Poll once without opening the TUI and record live quota history
   --backfill          Import historical Codex quota snapshots from local session logs
   --sync              Merge quota history from your other Rex machines into this one
@@ -371,6 +373,7 @@ async function main(): Promise<void> {
   }
 
   const coordinator = createRefreshCoordinator(ctx);
+  const activity = createActivityTracker();
   const openedHistory = openHistoryStoreSafe(historyDbPath);
   const historyStore = openedHistory.store;
 
@@ -450,9 +453,9 @@ async function main(): Promise<void> {
     );
     initialState.historyWarning = formatHistoryWarning(historyWarnState);
 
-    let triggerRemoteRefresh!: () => void;
+    let refreshQuotas!: (onlyIfNeeded: boolean) => void;
     const controller = mountDashboard(renderer, initialState, {
-      onRefresh: () => triggerRemoteRefresh(),
+      onRefresh: () => refreshQuotas(false),
       onQuit: () => finish(),
     });
     cleanupUi = controller.cleanup;
@@ -470,7 +473,7 @@ async function main(): Promise<void> {
       }
     };
 
-    triggerRemoteRefresh = () => {
+    refreshQuotas = onlyIfNeeded => {
       if (finished) return;
       try {
         const reloaded = readHarnessesFromConfig(configPath);
@@ -486,10 +489,18 @@ async function main(): Promise<void> {
         controller.dispatch({ type: "configWarning", message: detail });
       }
 
+      const nowMs = Date.now();
+      const due = new Set(
+        controller
+          .getState()
+          .harnesses.filter(({ name, buckets }) => !onlyIfNeeded || activity.needsFetch(name, buckets, nowMs))
+          .map(({ name }) => name),
+      );
       void coordinator.refreshAll(
-        currentHarnesses,
+        currentHarnesses.filter(({ name }) => due.has(name)),
         snapshot => {
           if (finished) return;
+          activity.fetchFinished(snapshot.name, snapshot.status === "live");
           const nowMs = Date.now();
           const shouldWrite =
             historyStore !== null &&
@@ -522,7 +533,9 @@ async function main(): Promise<void> {
         },
         harnessName => {
           if (!finished) {
-            controller.dispatch({ type: "refreshStart", harnessName, nowMs: Date.now() });
+            const nowMs = Date.now();
+            activity.fetchStarted(harnessName, nowMs);
+            controller.dispatch({ type: "refreshStart", harnessName, nowMs });
           }
         },
       );
@@ -563,7 +576,34 @@ async function main(): Promise<void> {
       });
     };
 
-    triggerRemoteRefresh();
+    const checkActivity = async () => {
+      let reading: ActivityReading | null = null;
+      try {
+        reading = await readActivity(runner);
+      } catch {
+        // Without Rex, treat every harness as active and keep polling it.
+      }
+      if (finished) return;
+      const localTokens = new Map(controller.getState().harnesses.map(h => [h.name, h.localTokens]));
+      const inactive = activity.check(
+        currentHarnesses.map(harness => ({
+          name: harness.name,
+          kind: resolveCollectorKind(harness),
+          todayTokens: localTokens.get(harness.name)?.today.totalTokens ?? null,
+        })),
+        reading,
+        Date.now(),
+      );
+      controller.dispatch({ type: "activityUpdate", inactive });
+    };
+    let runningCheck: Promise<void> | null = null;
+    const updateActivity = () =>
+      (runningCheck ??= checkActivity().finally(() => {
+        runningCheck = null;
+      }));
+
+    refreshQuotas(false);
+    void updateActivity();
     if (Bun.which("rex") !== null) {
       startBackgroundSync(warning => {
         if (finished) return;
@@ -571,7 +611,10 @@ async function main(): Promise<void> {
         refreshPaces(true);
       });
     }
-    intervals.push(setInterval(triggerRemoteRefresh, options.intervalSeconds * 1_000));
+    intervals.push(
+      setInterval(() => void updateActivity().then(() => refreshQuotas(true)), options.intervalSeconds * 1_000),
+    );
+    intervals.push(setInterval(() => void updateActivity(), ACTIVITY_CHECK_SECONDS * 1_000));
     intervals.push(setInterval(triggerLocalRefresh, LOCAL_REFRESH_SECONDS * 1_000));
     intervals.push(
       setInterval(() => {

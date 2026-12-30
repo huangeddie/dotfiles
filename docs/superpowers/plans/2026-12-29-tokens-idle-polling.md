@@ -36,9 +36,9 @@
 - `registry.ts`: `collectorKindOf(name: string): CollectorKind`, used by `resolveCollectorKind`.
 - `activity.ts`: `type ActivityReading = Map<hostId, StatusReport[]>`, `StatusReport { source: string; kind: CollectorKind; state: string; updatedAt: string }`, `readActivity(runner): Promise<ActivityReading>`.
 
-- [ ] Tests: reports from local and peer panes are returned once per machine; an unreachable peer is absent and the rest remain; a local failure rejects.
-- [ ] Implement; existing `tokens-sync` tests stay green.
-- [ ] Commit.
+- [x] Tests: reports from local and peer panes are returned once per machine; an unreachable peer is absent and the rest remain; a local failure rejects.
+- [x] Implement; existing `tokens-sync` tests stay green.
+- [x] Commit.
 
 ### Task 2: Decide what is active and what needs a fetch
 
@@ -49,9 +49,9 @@
 - `fetchStarted(name, nowMs)`, `fetchFinished(name, succeeded)`.
 - `needsFetch(name, buckets, nowMs): boolean`.
 
-- [ ] Tests: working; done with an unchanged time; done with a newer time; session gone; blocked; token growth; Rex unreadable; window reset; and each Review Focus line for this task.
-- [ ] Implement: a harness needs a fetch if it has no successful fetch since the last attempt, was active at or after that fetch began, or has a `resetAt` between then and now.
-- [ ] Commit.
+- [x] Tests: working; done with an unchanged time; done with a newer time; session gone; blocked; token growth; Rex unreadable; window reset; and each Review Focus line for this task.
+- [x] Implement: a harness needs a fetch if it has no successful fetch since the last attempt, was active at or after that fetch began, or has a `resetAt` between then and now.
+- [x] Commit.
 
 ### Task 3: Wire the timers and the indicator
 
@@ -59,6 +59,6 @@
 
 **Interfaces:** `HarnessSnapshot.inactive?: boolean`; action `{ type: "activityUpdate"; inactive: ReadonlySet<string> }`; `ACTIVITY_CHECK_SECONDS = 60`.
 
-- [ ] Tests: live and inactive renders `○`; a stale, inactive harness renders `◐`; `inactive` survives `refreshResult`.
-- [ ] Implement. The quota timer awaits an activity check, then fetches only what `needsFetch` selects. Opening and `r` fetch everything.
-- [ ] Add QA checks, run them against the real dashboard, and commit.
+- [x] Tests: live and inactive renders `○`; a stale, inactive harness renders `◐`; `inactive` survives `refreshResult`.
+- [x] Implement. The quota timer awaits an activity check, then fetches only what `needsFetch` selects. Opening and `r` fetch everything.
+- [x] Add QA checks, run them against the real dashboard, and commit.
