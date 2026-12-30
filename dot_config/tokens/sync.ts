@@ -1,5 +1,6 @@
-import type { ProcessResult, ProcessRunner } from "./collectors/types";
+import type { ProcessRunner } from "./collectors/types";
 import { clusterToleranceMs, type BackfillWindowRecord, type HistoryStore } from "./history";
+import { identifyMachines, requireSuccess, requireText } from "./rex";
 
 const PAYLOAD_VERSION = 1;
 const CLOCK_SKEW_TOLERANCE_MS = 60_000;
@@ -38,13 +39,6 @@ function requireInteger(value: unknown, min: number, max: number, name: string):
     throw new Error(`bad ${name}`);
   }
   return value as number;
-}
-
-function requireText(value: unknown, name: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`bad ${name}`);
-  }
-  return value;
 }
 
 function parseWindow(raw: Partial<Record<keyof WireWindow, unknown>> | null): BackfillWindowRecord {
@@ -104,12 +98,6 @@ export function decodeHistory(text: string): BackfillWindowRecord[] {
   return windows.map(parseWindow);
 }
 
-function requireSuccess(result: ProcessResult): string {
-  if (result.timedOut) throw new Error("timed out");
-  if (result.exitCode !== 0) throw new Error("unreachable");
-  return result.stdout;
-}
-
 async function pullPeer(runner: ProcessRunner, store: HistoryStore, label: string): Promise<PeerSyncResult> {
   const remote = (timeoutMs: number, ...args: string[]) =>
     runner.run({ argv: ["rex", "-S", label, ...args], timeoutMs });
@@ -167,38 +155,10 @@ export async function syncHistory(deps: {
   store: HistoryStore;
 }): Promise<PeerSyncResult[]> {
   const { runner, store } = deps;
-  const readJson = async (...args: string[]) =>
-    JSON.parse(requireSuccess(await runner.run({ argv: ["rex", ...args], timeoutMs: REQUEST_TIMEOUT_MS })));
-
-  const [self, listing] = await Promise.all([
-    readJson("whoami", "--json"),
-    readJson("hosts", "--json"),
-  ]).catch(cause => {
-    throw new Error(`local Rex server: ${(cause as Error).message}`);
-  });
-  const labels: string[] = listing.hosts.map((entry: { host: { label: string } }) => entry.host.label);
-
-  const identified = await Promise.all(
-    labels.map(async label => {
-      try {
-        const peer = await readJson("-S", label, "whoami", "--json");
-        return { label, hostId: requireText(peer.host_id, "host ID"), error: null };
-      } catch (cause) {
-        return { label, hostId: null, error: (cause as Error).message };
-      }
-    }),
+  const { peers } = await identifyMachines(runner, REQUEST_TIMEOUT_MS);
+  return Promise.all(
+    peers.map(({ label, hostId, error }) =>
+      hostId === null ? { label, windows: 0, error } : pullPeer(runner, store, label),
+    ),
   );
-
-  // Labels name host entries, not machines, so keep the first label for each machine.
-  const seen = new Set<string>([requireText(self.host_id, "host ID")]);
-  const pulls: Promise<PeerSyncResult>[] = [];
-  for (const { label, hostId, error } of identified) {
-    if (hostId === null) {
-      pulls.push(Promise.resolve({ label, windows: 0, error }));
-    } else if (!seen.has(hostId)) {
-      seen.add(hostId);
-      pulls.push(pullPeer(runner, store, label));
-    }
-  }
-  return Promise.all(pulls);
 }

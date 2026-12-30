@@ -58,6 +58,17 @@ live upstream source:
   and shell echo restore cleanly with zero lingering `agy` or `codex app-server`
   child processes.
 
+## Idle Harnesses
+
+- Leave one agent working and the others finished or closed on every machine.
+  Within about a minute, confirm the finished ones show a dim `○`. After the
+  next poll interval, only the working one's quota age should have reset.
+- Start and finish a short turn in a finished session. Confirm its quota is
+  fetched at the next interval. Repeat with a session on another machine.
+- Press `r` and confirm every harness is fetched, including inactive ones.
+- Put a `rex` that exits 1 first on `PATH`. Confirm every dot stays `●` and
+  every harness is fetched at each interval.
+
 ## Historical Recording, Backfill, and A1 Bullet-Graph UI
 
 - Run `tokens --backfill` in a non-interactive shell (`tokens --backfill </dev/null`):

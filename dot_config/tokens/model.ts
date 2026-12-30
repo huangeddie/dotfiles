@@ -3,6 +3,7 @@ import { MIN_HISTORICAL_SAMPLES, type BucketPace } from "./history";
 
 export const DEFAULT_INTERVAL_SECONDS = 300;
 export const LOCAL_REFRESH_SECONDS = 5;
+export const ACTIVITY_CHECK_SECONDS = 60;
 
 export interface ParsedArgs {
   help: boolean;
@@ -72,6 +73,8 @@ export interface HarnessSnapshot {
   retryAtMs?: number;
   error: string | null;
   refreshing: boolean;
+  /** No agent on any machine was seen using it at the last activity check. */
+  inactive?: boolean;
 }
 
 export interface DashboardState {
@@ -91,6 +94,7 @@ export type DashboardAction =
   | { type: "refreshResult"; snapshot: HarnessSnapshot }
   | { type: "pacesUpdate"; harnessName: string; paces: Record<string, BucketPace> }
   | { type: "localTokensResult"; harnessName: string; localTokens: LocalTokenUsage | null; nowMs: number }
+  | { type: "activityUpdate"; inactive: ReadonlySet<string> }
   | { type: "tick"; nowMs: number }
   | { type: "configReload"; harnesses: readonly HarnessConfig[]; available: ReadonlySet<string>; nowMs: number }
   | { type: "configWarning"; message: string | null }
@@ -486,6 +490,7 @@ export function mergeHarnessUpdate(prev: HarnessSnapshot, next: HarnessSnapshot)
     credits: next.credits ?? (next.status === "cached" ? prev.credits : next.credits),
     error: sanitizedError,
     refreshing: false,
+    inactive: prev.inactive,
   };
 }
 
@@ -553,6 +558,12 @@ export function updateDashboard(state: DashboardState, action: DashboardAction):
             ? { ...h, localTokens: action.localTokens }
             : h,
         ),
+      };
+
+    case "activityUpdate":
+      return {
+        ...state,
+        harnesses: state.harnesses.map(h => ({ ...h, inactive: action.inactive.has(h.name) })),
       };
 
     case "tick":

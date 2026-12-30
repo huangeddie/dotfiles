@@ -592,6 +592,29 @@ describe("tokens model", () => {
     expect(narrow.slice(1).join("\n")).toContain("today 50k");
   });
 
+  test("an inactive harness shows a hollow dot through refreshes, but never hides stale quota", () => {
+    const loading = createInitialState([sampleHarnesses[1]!], new Set(["claude"]), 1_000);
+    const live: HarnessSnapshot = {
+      ...loading.harnesses[0]!,
+      status: "live",
+      source: "live",
+      buckets: [sampleBucket],
+      lastSuccessAtMs: 1_000,
+    };
+    const failed: HarnessSnapshot = { ...live, status: "error", source: "none", buckets: [], error: "down" };
+    const dot = (state: typeof loading) =>
+      /[●○◐✕]/.exec(formatHarnessLines(state.harnesses[0]!, false, false, 100, 2_000)[0]!)?.[0];
+
+    let state = updateDashboard(loading, { type: "refreshResult", snapshot: live });
+    expect(dot(state)).toBe("●");
+    state = updateDashboard(state, { type: "activityUpdate", inactive: new Set(["claude"]) });
+    expect(dot(state)).toBe("○");
+    state = updateDashboard(state, { type: "refreshResult", snapshot: live });
+    expect(dot(state)).toBe("○");
+    expect(dot(updateDashboard(state, { type: "refreshResult", snapshot: failed }))).toBe("◐");
+    expect(dot(updateDashboard(state, { type: "activityUpdate", inactive: new Set() }))).toBe("●");
+  });
+
   test("formatHarnessLines_shows_error_and_omits_dash_on_collapsed_cached_rows", () => {
     const localOnlyClaude: HarnessSnapshot = {
       name: "claude",
