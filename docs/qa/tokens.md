@@ -86,8 +86,9 @@ live upstream source:
     Check that `│` tracks elapsed time even when `◆` shows a historical median.
     Both markers should turn green when reached. If they round to the same
     column, check for a single `◈`. With fewer than three samples only `│`
-    should appear. The pace glyph beside the percentages should still change
-    color with the comparison.
+    should appear. In wide and narrow layouts, check that the percentage
+    to the right of the slash matches elapsed time. With usage above linear
+    pace by more than five points but below p25, expect a red ▲.
   - On a wide terminal, check that 35% used leaves a visible gap before a
     38% lower quartile. Check the reset countdown still fits at 80 columns.
   - Expand a harness (`Enter`) and confirm quartile spread (`p25`, `med`, `p75`, `range`, `mean`, `n`) and per-model today token breakdowns render cleanly.

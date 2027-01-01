@@ -1,5 +1,5 @@
 import type { HarnessConfig, ModelConfig } from "../agent-launcher/select";
-import { MIN_HISTORICAL_SAMPLES, type BucketPace } from "./history";
+import { linearPaceSignal, MIN_HISTORICAL_SAMPLES, type BucketPace } from "./history";
 
 export const DEFAULT_INTERVAL_SECONDS = 300;
 export const LOCAL_REFRESH_SECONDS = 5;
@@ -409,14 +409,13 @@ export function buildBulletRailCells(
 }
 
 export function formatPaceCompact(pace: BucketPace, narrow: boolean): string {
-  const glyph = pace.signal === "under" ? "▼" : pace.signal === "over" ? "▲" : "·";
+  const signal = linearPaceSignal(pace.currentUsedPercent, pace.elapsedPercent);
+  const glyph = signal === "under" ? "▼" : signal === "over" ? "▲" : "·";
   if (narrow) {
-    const suffix = pace.baselineKind === "median" ? "m" : "p";
-    return `${glyph} ${pace.currentUsedPercent}/${pace.baselinePercent}${suffix}`;
+    return `${glyph} ${pace.currentUsedPercent}/${pace.elapsedPercent}p`;
   }
   const used = `${String(pace.currentUsedPercent).padStart(3)}%`;
-  const label = pace.baselineKind === "median" ? "med" : "pace";
-  return `${glyph} ${used} / ${pace.baselinePercent}% ${label}`;
+  return `${glyph} ${used} / ${pace.elapsedPercent}% pace`;
 }
 
 export interface HistoryWarningState {

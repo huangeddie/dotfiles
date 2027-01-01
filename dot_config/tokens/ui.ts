@@ -12,7 +12,7 @@ import {
   type TextChunk,
 } from "@opentui/core";
 import { formatModel } from "../agent-launcher/select";
-import type { BucketPace, PaceSignal } from "./history";
+import { linearPaceSignal, type BucketPace, type PaceSignal } from "./history";
 import {
   buildBulletRailCells,
   formatAge,
@@ -149,7 +149,7 @@ function buildPaceReadoutChunks(
   }
 
   const text = formatPaceCompact(pace, narrow);
-  const sigColor = signalColor(pace.signal);
+  const sigColor = signalColor(linearPaceSignal(pace.currentUsedPercent, pace.elapsedPercent));
   const glyph = text.slice(0, 1);
   const rest = text.slice(1);
   const slashIdx = rest.indexOf("/");

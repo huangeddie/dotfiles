@@ -164,6 +164,13 @@ function meanRounded(values: readonly number[]): number | null {
   return Math.round(sum / values.length);
 }
 
+export function linearPaceSignal(usedPercent: number, elapsedPercent: number): PaceSignal {
+  const delta = usedPercent - elapsedPercent;
+  if (delta < -NEUTRAL_DELTA_THRESHOLD) return "under";
+  if (delta > NEUTRAL_DELTA_THRESHOLD) return "over";
+  return "on-pace";
+}
+
 export function computePaceComparison(
   bucket: QuotaBucket,
   nowMs: number,
@@ -199,11 +206,7 @@ export function computePaceComparison(
       : currentUsedPercent > historicalP75
         ? "over"
         : "on-pace"
-    : deltaPercent < -NEUTRAL_DELTA_THRESHOLD
-      ? "under"
-      : deltaPercent > NEUTRAL_DELTA_THRESHOLD
-        ? "over"
-        : "on-pace";
+    : linearPaceSignal(currentUsedPercent, progress.elapsedPercent);
 
   return {
     elapsedPercent: progress.elapsedPercent,

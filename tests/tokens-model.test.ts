@@ -209,51 +209,22 @@ describe("tokens model", () => {
     expect(() => parseArgs(["--record", "--if-older-than=abc"])).toThrow("--if-older-than");
   });
 
-  test("formatPaceCompact_and_formatPaceDetail_render_under_over_neutral_and_cold_start", () => {
-    const underMed: BucketPace = {
-      elapsedPercent: 12,
-      progressBin: 2,
-      currentUsedPercent: 50,
-      baselineKind: "median",
-      baselinePercent: 74,
-      deltaPercent: -24,
-      signal: "under",
-      sampleCount: 9,
-      historicalMin: 6,
-      historicalP25: 57,
-      historicalMedian: 74,
-      historicalP75: 100,
-      historicalMax: 100,
-      historicalMean: 71,
-    };
-    expect(formatPaceCompact(underMed, false)).toBe("▼  50% / 74% med");
-    expect(formatPaceCompact(underMed, true)).toBe("▼ 50/74m");
-    expect(formatPaceDetail("5h", underMed)).toBe(
+  test("compact readouts compare usage to elapsed time while details retain the distribution", () => {
+    const now = Date.parse("2026-12-29T23:26:00Z"); // 12% of the 5h window
+    const samples = [6, 50, 57, 70, 74, 82, 100, 100, 100];
+    const pace = computePaceComparison({ ...sampleBucket, remainingPercent: 50 }, now, samples)!;
+    expect(formatPaceCompact(pace, false)).toBe("▲  50% / 12% pace");
+    expect(formatPaceCompact(pace, true)).toBe("▲ 50/12p");
+    expect(formatPaceDetail("5h", pace)).toBe(
       "5h  12% elapsed · p25 57 · med 74 · p75 100 · range 6–100 · mean 71 (n=9)",
     );
 
-    const overMed: BucketPace = {
-      ...underMed,
-      currentUsedPercent: 74,
-      baselinePercent: 60,
-      deltaPercent: 14,
-      signal: "over",
-      historicalMedian: 60,
-    };
-    expect(formatPaceCompact(overMed, false)).toBe("▲  74% / 60% med");
-    expect(formatPaceCompact(overMed, true)).toBe("▲ 74/60m");
+    const neutral = computePaceComparison({ ...sampleBucket, remainingPercent: 83 }, now, samples)!;
+    expect(formatPaceCompact(neutral, false)).toBe("·  17% / 12% pace");
+    expect(formatPaceCompact(neutral, true)).toBe("· 17/12p");
+  });
 
-    const neutralMed: BucketPace = {
-      ...underMed,
-      currentUsedPercent: 26,
-      baselinePercent: 28,
-      deltaPercent: -2,
-      signal: "on-pace",
-      historicalMedian: 28,
-    };
-    expect(formatPaceCompact(neutralMed, false)).toBe("·  26% / 28% med");
-    expect(formatPaceCompact(neutralMed, true)).toBe("· 26/28m");
-
+  test("compact and detailed readouts show linear pace before enough samples accumulate", () => {
     const coldPace: BucketPace = {
       elapsedPercent: 92,
       progressBin: 18,
@@ -298,7 +269,7 @@ describe("tokens model", () => {
     }, false, false, 158, now);
     expect(lines[1]).toMatch(/━{3}│━+.*◆/);
     expect(lines[1]).toContain("━─▓");
-    expect(lines[1]).toContain("35% / 58% med");
+    expect(lines[1]).toContain("35% / 7% pace");
   });
 
   test("usage crosses the shaded quartile range and median without losing either layer", () => {
@@ -966,7 +937,7 @@ describe("tokens model", () => {
     const collapsed = formatHarnessLines(snap, false, false, 110, Date.parse("2026-12-30T01:30:00Z"));
     expect(collapsed[0]).toContain("today 50k (3k out)");
     expect(collapsed.some(l => l.includes("━") && l.includes("◆"))).toBe(true);
-    expect(collapsed.some(l => l.includes("▼  50% / 70% med"))).toBe(true);
+    expect(collapsed.some(l => l.includes("·  50% / 50% pace"))).toBe(true);
     expect(collapsed.some(l => l.includes("↻ in 2h 20m"))).toBe(true);
 
     const expanded = formatHarnessLines(snap, true, true, 110, Date.parse("2026-12-30T01:30:00Z"));
